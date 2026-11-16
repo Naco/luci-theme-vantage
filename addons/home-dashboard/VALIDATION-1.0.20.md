@@ -21,8 +21,10 @@ all four input/output file hashes must match before deployment.
 - On the router, authenticated HTTP returned the dashboard view and all five
   household RPC responses. The served overlay files matched the staged hashes.
   The existing native Overview and shared classification provider were retained.
-- The live browser session expired when rpcd was reloaded. Live authenticated
-  visual acceptance remains separate from the HTTP/RPC and replay checks.
+- After the user signed in again following the rpcd reload, the live browser
+  showed the new version, all household modules and the native Overview. The
+  Wi-Fi category filter returned only Wi-Fi clients and was restored to All.
+  Dockerman retained compact rows and displayed the new verified image tags.
 
 Deployment retained the previous 1.0.19 APKs and captured installed files, not
 only upstream defaults. A timed rollback guarded installation until the HTTP,
