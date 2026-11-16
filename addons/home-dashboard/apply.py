@@ -52,6 +52,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--stock', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--version', choices=['1.0.19','1.0.20'], default='1.0.20')
     args = parser.parse_args()
-    manifest = json.loads(Path(__file__).with_name('v1.0.19-apk.json').read_text(encoding='utf-8'))
+    manifest = json.loads(Path(__file__).with_name('v'+args.version+'-apk.json').read_text(encoding='utf-8'))
     print('Prepared', build(args.stock, args.output, manifest), 'verified overlay files')
