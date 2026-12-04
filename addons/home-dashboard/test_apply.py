@@ -25,9 +25,13 @@ class OverlayTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('HOME_DASHBOARD_STOCK'), 'requires extracted official APKs')
     def test_release_and_corruption(self):
         stock = Path(os.environ['HOME_DASHBOARD_STOCK'])
-        manifest = json.loads(Path(__file__).with_name('v1.0.19-apk.json').read_text(encoding='utf-8'))
+        manifest = json.loads(Path(__file__).with_name('v'+os.environ.get('HOME_DASHBOARD_VERSION','1.0.19')+'-apk.json').read_text(encoding='utf-8'))
         with tempfile.TemporaryDirectory() as temporary:
-            self.assertEqual(overlay.build(stock, Path(temporary), manifest), 4)
+            expected = {'view/vantage/overview.js', 'vantage/model.js', 'vantage/app.css'}
+            if manifest['version'] != '1.2.2-r1':
+                expected.add('vantage/fmt.js')
+            self.assertEqual(set(manifest['files']), expected)
+            self.assertEqual(overlay.build(stock, Path(temporary), manifest), len(expected))
             for name, entry in manifest['files'].items():
                 original = (stock / 'www/luci-static/resources' / name).read_bytes()
                 with self.assertRaisesRegex(ValueError, 'Unexpected input'):

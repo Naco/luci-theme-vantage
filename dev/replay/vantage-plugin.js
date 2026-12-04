@@ -115,7 +115,7 @@ function shortString(v, max) { return (typeof v === 'string' && Buffer.byteLengt
 function obj(v) { return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {}; }
 
 /* the encryption mode's leading run of mode characters, nothing after it */
-function encryption(v) { const m = typeof v === 'string' ? /^[A-Za-z0-9+_-]{1,40}/.exec(v) : null; return m ? m[0] : null; }
+function encryption(v) { const m = typeof v === 'string' ? /^[A-Za-z0-9+\/_-]{1,40}/.exec(v) : null; return m ? m[0] : null; }
 
 function reduceIface(i) {
 	const c = obj(i.config);
@@ -170,19 +170,39 @@ function uciTrue(v) {
 	return [ '1', 'on', 'true', 'yes', 'enabled' ].includes(v);
 }
 
+/* qcawificfg80211 (QSDK firmware such as QWRT), as the plugin's
+   qca_ifname() and qca_htmode(): a section without ifname is named after
+   its interface, taken when exists(name) says the device is there; htmode
+   is HT20 to HT160 whatever the standard, which hwmode carries */
+function qcaIfname(s, exists) {
+	const n = s['.name'];
+	return (typeof n === 'string' && /^[A-Za-z0-9_.-]{1,15}$/.test(n) && n !== '.' && n !== '..' && exists(n)) ? n : null;
+}
+
+function qcaHtmode(c) {
+	const ht = typeof c.htmode === 'string' ? /^HT(20|40|80|160)$/.exec(c.htmode) : null;
+	const hw = typeof c.hwmode === 'string' ? c.hwmode.toLowerCase() : '';
+	if (!ht) return c.htmode;
+	return hw.includes('be') ? 'EHT' + ht[1] : hw.includes('ax') ? 'HE' + ht[1] : hw.includes('ac') ? 'VHT' + ht[1] : c.htmode;
+}
+
 /* The same reply from uci wireless sections ([ { '.name', '.type', ... } ]
    in config order; null without the config), as the plugin's
-   wireless_from_config(): enabled interfaces that name their ifname, the
-   first section per name, no run state, no txpower */
-function wirelessFromConfig(sections) {
+   wireless_from_config(): enabled interfaces that name their ifname (or,
+   on qcawificfg80211, are named after one that exists(name)), the first
+   section per name, no run state, no txpower */
+function wirelessFromConfig(sections, exists) {
 	const radios = new Map(), taken = new Set(), out = {};
+	const there = typeof exists === 'function' ? exists : () => false;
 	const list = Array.isArray(sections) ? sections.filter(s => s && typeof s === 'object') : [];
 	for (const s of list)
 		if (s['.type'] === 'wifi-device' && /^[A-Za-z0-9_.-]{1,64}$/.test(s['.name']))
-			radios.set(s['.name'], { disabled: uciTrue(s.disabled), config: Object.assign({}, s, { txpower: null }), interfaces: [] });
+			radios.set(s['.name'], { disabled: uciTrue(s.disabled),
+				config: Object.assign({}, s, { txpower: null, htmode: s.type === 'qcawificfg80211' ? qcaHtmode(s) : s.htmode }), interfaces: [] });
 	for (const s of list) {
 		if (s['.type'] !== 'wifi-iface') continue;
-		const r = typeof s.device === 'string' ? radios.get(s.device) : null, ifname = s.ifname;
+		const r = typeof s.device === 'string' ? radios.get(s.device) : null;
+		const ifname = (s.ifname == null && r && r.config.type === 'qcawificfg80211') ? qcaIfname(s, there) : s.ifname;
 		if (!r || uciTrue(s.disabled) || typeof ifname !== 'string' || !/^[A-Za-z0-9_.-]{1,64}$/.test(ifname) || taken.has(ifname)) continue;
 		taken.add(ifname);
 		r.interfaces.push({ ifname, section: s['.name'],
@@ -192,12 +212,45 @@ function wirelessFromConfig(sections) {
 	return out;
 }
 
+/* the interfaces hostapd made for a network's VLANs (#164), as the
+   plugin's ap_vlans() reads them from the kernel's dump of the wireless
+   interfaces (`ifaces`, as ucode's nl80211 gives it): { ap interface:
+   [ name ] }. AP_VLAN interfaces (iftype 4) with the address of exactly
+   one access point interface (3) on their wiphy; not a WDS station's
+   (<ifname>.staN); 32 in all */
+function apVlans(ifaces) {
+	const res = Array.isArray(ifaces) ? ifaces : (ifaces && typeof ifaces === 'object') ? [ ifaces ] : [];
+	const key = i => (i && typeof i === 'object' && !Array.isArray(i) && Number.isInteger(i.wiphy) && typeof i.ifname === 'string' && /^[A-Za-z0-9_.-]{1,15}$/.test(i.ifname) && normMac(i.mac))
+		? i.wiphy + ' ' + normMac(i.mac) : null;
+	const aps = new Map(), out = Object.create(null);
+	let n = 0;
+	for (const i of res) {
+		const k = key(i);
+		if (k && i.iftype === 3) aps.set(k, aps.has(k) ? false : i.ifname);
+	}
+	for (const i of res) {
+		if (n >= 32) break;
+		const k = key(i), ap = (k && i.iftype === 4) ? aps.get(k) : null;
+		if (!ap || i.ifname.indexOf(ap + '.sta') === 0) continue;
+		(out[ap] || (out[ap] = [])).push(i.ifname);
+		n++;
+	}
+	for (const ap of Object.keys(out)) out[ap].sort();
+	return out;
+}
+
 /* reply of luci.vantage wireless: network.wireless status, or, when that
    object is missing (status null), the wireless config */
 /* netifd's status, unless it is missing or skipped every radio (no
-   handler for the vendor's driver type): then the config */
-function wirelessReply(status, sections) {
-	return (status && typeof status === 'object' && !Array.isArray(status) && Object.keys(status).length) ? reduceWireless(status) : wirelessFromConfig(sections);
+   handler for the vendor's driver type): then the config. Each access
+   point interface with its VLANs' interfaces (apVlans), where it has any */
+function wirelessReply(status, sections, exists, ifaces) {
+	const out = (status && typeof status === 'object' && !Array.isArray(status) && Object.keys(status).length) ? reduceWireless(status) : wirelessFromConfig(sections, exists);
+	const vl = apVlans(ifaces);
+	for (const r of Object.values(out))
+		for (const i of r.interfaces)
+			if (typeof i.ifname === 'string' && Object.prototype.hasOwnProperty.call(vl, i.ifname)) i.vlans = vl[i.ifname];
+	return out;
 }
 
 /* uci sections of one config from the store, in config order; null when
@@ -433,7 +486,8 @@ function call(store, method, args, next) {
 	if (method === 'wireless') {
 		const status = store.data('network.wireless', 'status', {});
 		const empty = status && typeof status === 'object' && !Object.keys(status).length;
-		return { result: [ 0, wirelessReply(status, status == null || empty ? storeSections(store, 'wireless') : null) ] };
+		const devs = obj(store.data('network.device', 'status', {}));
+		return { result: [ 0, wirelessReply(status, status == null || empty ? storeSections(store, 'wireless') : null, n => Object.prototype.hasOwnProperty.call(devs, n)) ] };
 	}
 	if (method === 'thermal') return { result: [ 0, { zones: thermal(store.fixtures) } ] };
 	if (method === 'survey') return { result: [ 0, { results: survey(args.device, null, () => false) } ] };
@@ -446,4 +500,4 @@ function call(store, method, args, next) {
 	return { result: [ 0, (method === 'set_quiet' ? setQuiet : setAlias)(storeCursor(store), args) ] };
 }
 
-module.exports = { OBJECT, POLICY, MAX_ALIASES, MAX_QUIET, MAX_SURVEY, NAME_MAX, ICONS, normMac, validateName, reduceWireless, wirelessFromConfig, wirelessReply, thermal, wired, routes, kernelLookup, survey, setAlias, setQuiet, argsOk, call };
+module.exports = { OBJECT, POLICY, MAX_ALIASES, MAX_QUIET, MAX_SURVEY, NAME_MAX, ICONS, normMac, validateName, reduceWireless, wirelessFromConfig, wirelessReply, apVlans, thermal, wired, routes, kernelLookup, survey, setAlias, setQuiet, argsOk, call };

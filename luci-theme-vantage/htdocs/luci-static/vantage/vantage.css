@@ -623,6 +623,17 @@ a.vt-crumb:hover { color: var(--text); }
 .vt-icon-btn:hover { background: var(--s3); color: var(--text); border-color: var(--line); }
 .vt-icon-btn .vt-fill, .vt-pal .vt-fill, .vt-appearance .vt-fill { fill: currentColor; stroke: none; }
 .vt-icon-btn[aria-expanded="true"] { background: var(--s3); color: var(--text); border-color: var(--line); }
+/* the daily check knows of a newer version (menu-vantage.js applyUpdate):
+   a still dot at the gear's corner, the indicators' size, in the notice
+   colour, ringed in what is behind it */
+#vt-look[data-vt-update] { position: relative; }
+#vt-look[data-vt-update]::after {
+	content: ""; position: absolute; left: calc(50% + 5px); top: calc(50% - 12px);
+	width: 7px; height: 7px; border-radius: 50%;
+	background: var(--info); box-shadow: 0 0 0 2px var(--bg);
+	pointer-events: none;
+}
+#vt-look[data-vt-update]:is(:hover, [aria-expanded="true"])::after { box-shadow: 0 0 0 2px var(--s3); }
 
 /* Appearance (menu-vantage.js), under the gear button: each
    setting a native radio group drawn as segments, like the page tabs */
@@ -639,6 +650,8 @@ a.vt-crumb:hover { color: var(--text); }
 /* where the picks are kept, when not for every browser */
 .vt-appear-note { max-width: 32ch; margin: 0; color: var(--text-3); font-size: var(--fs-sm); line-height: 1.4; }
 .vt-appear-note[hidden] { display: none; }
+/* the daily check's line of help, under its options */
+.vt-appear-set > .vt-appear-note { margin-top: 6px; }
 .vt-appear-ver { margin: 0; color: var(--text-3); font-size: var(--fs-micro); }
 .vt-appear-num { font-family: var(--mono); }
 .vt-appear-check { margin: 0; padding: 0; border: 0; background: none; color: var(--accent-text); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
@@ -1196,26 +1209,31 @@ input[readonly] { cursor: default; }
 :is(.vt-main, .modal) select:not([multiple], [size], .vt-app *) option:disabled { color: var(--text-3); }
 
 /* a select's list drawn in the page (customizable select, Chromium 135+)
-   gets the .cbi-dropdown list's look. Not listboxes, nor a select LuCI
-   sizes itself (width:auto, Wireless "Operating frequency"): base-select
-   sizes a field to its chosen label, not its longest. The dashboard
+   gets the .cbi-dropdown list's look. Not listboxes. The dashboard
    styles its own. */
 @supports (appearance: base-select) {
-	:is(.vt-main, .modal) select:not([multiple], [size], [style*="width:auto"], .vt-app *),
-	:is(.vt-main, .modal) select:not([multiple], [size], [style*="width:auto"], .vt-app *)::picker(select) { appearance: base-select; }
+	/* a select LuCI sizes itself (width:auto: Wireless "Operating
+	   frequency", its mode, band, channel and width). A drawn list sizes
+	   the field to its chosen label, not its longest, so each keeps room
+	   for its usual longest one: the row does not jump with a choice, and
+	   a field with nothing chosen is still a field */
+	:is(.vt-main, .modal) select[style*="width:auto"]:not([multiple], [size], .vt-app *) { min-inline-size: 6em; }
+	:is(.vt-main, .modal) select.channel[style*="width:auto"]:not([multiple], [size], .vt-app *) { min-inline-size: 10em; }
+	:is(.vt-main, .modal) select:not([multiple], [size], .vt-app *),
+	:is(.vt-main, .modal) select:not([multiple], [size], .vt-app *)::picker(select) { appearance: base-select; }
 	/* the field as before: base-select makes it a flex box with the value
 	   at the top (2px high, 6px on touch) and free to wrap; centre it on
 	   one line, cut at the content edge as the native field cuts it */
-	:is(.vt-main, .modal) select:not([multiple], [size], [style*="width:auto"], .vt-app *) {
+	:is(.vt-main, .modal) select:not([multiple], [size], .vt-app *) {
 		align-items: center;
 		white-space: nowrap;
 		overflow: clip; overflow-clip-margin: content-box;
 	}
 	/* the theme draws the arrow */
-	:is(.vt-main, .modal) select:not([multiple], [size], [style*="width:auto"], .vt-app *)::picker-icon { display: none; }
+	:is(.vt-main, .modal) select:not([multiple], [size], .vt-app *)::picker-icon { display: none; }
 	/* focus moves to an option while the list is open: the field keeps its
 	   ring and its arrow turns to the signal, as on an open .cbi-dropdown */
-	:is(.vt-main, .modal) select:not([multiple], [size], [style*="width:auto"], .vt-app *):open {
+	:is(.vt-main, .modal) select:not([multiple], [size], .vt-app *):open {
 		border-color: var(--focus);
 		box-shadow: 0 0 0 1px var(--focus), 0 0 0 4px var(--accent-soft);
 		background-image: linear-gradient(45deg, transparent 50%, var(--accent-text) 50%), linear-gradient(135deg, var(--accent-text) 50%, transparent 50%);
@@ -1224,7 +1242,7 @@ input[readonly] { cursor: default; }
 	   is more room there; 50vh at most, as .cbi-dropdown, and never past
 	   the screen (100% is the room beside the field: less the 8px of
 	   margins below, an 8px gutter across) */
-	:is(.vt-main, .modal) select:not([multiple], [size], [style*="width:auto"], .vt-app *)::picker(select) {
+	:is(.vt-main, .modal) select:not([multiple], [size], .vt-app *)::picker(select) {
 		margin: 4px 0;
 		padding: 4px;
 		min-inline-size: anchor-size(self-inline);
@@ -1239,7 +1257,7 @@ input[readonly] { cursor: default; }
 		scrollbar-width: thin;
 	}
 	/* choices as .cbi-dropdown's: long ones wrap */
-	:is(.vt-main, .modal) select:not([multiple], [size], [style*="width:auto"], .vt-app *) option {
+	:is(.vt-main, .modal) select:not([multiple], [size], .vt-app *) option {
 		min-block-size: calc(var(--ctl-h) - 4px);
 		padding: 4px 8px;
 		border-radius: var(--r-sm);
@@ -1250,18 +1268,18 @@ input[readonly] { cursor: default; }
 	/* the chosen one in the signal (fill and weight, no check mark); the
 	   one under the pointer or the keyboard on --s4, the keyboard's with
 	   the accent bar */
-	:is(.vt-main, .modal) select:not([multiple], [size], [style*="width:auto"], .vt-app *) option::checkmark { display: none; }
+	:is(.vt-main, .modal) select:not([multiple], [size], .vt-app *) option::checkmark { display: none; }
 	/* the tint over an opaque fill: apps that copy a select's option colour
 	   onto their own list (PassWall's node picker) would get a see-through one */
-	:is(.vt-main, .modal) select:not([multiple], [size], [style*="width:auto"], .vt-app *) option:checked { color: var(--accent-text); font-weight: 600; background: linear-gradient(var(--accent-soft) 0 0) var(--s2); }
-	:is(.vt-main, .modal) select:not([multiple], [size], [style*="width:auto"], .vt-app *) option:is(:hover, :focus-visible) { background: var(--s4); color: var(--text); outline: none; }
-	:is(.vt-main, .modal) select:not([multiple], [size], [style*="width:auto"], .vt-app *) option:focus-visible { box-shadow: inset 2px 0 0 var(--accent-text); }
-	:is(.vt-main, .modal) select:not([multiple], [size], [style*="width:auto"], .vt-app *) option:disabled { color: var(--text-3); background: none; cursor: not-allowed; }
+	:is(.vt-main, .modal) select:not([multiple], [size], .vt-app *) option:checked { color: var(--accent-text); font-weight: 600; background: linear-gradient(var(--accent-soft) 0 0) var(--s2); }
+	:is(.vt-main, .modal) select:not([multiple], [size], .vt-app *) option:is(:hover, :focus-visible) { background: var(--s4); color: var(--text); outline: none; }
+	:is(.vt-main, .modal) select:not([multiple], [size], .vt-app *) option:focus-visible { box-shadow: inset 2px 0 0 var(--accent-text); }
+	:is(.vt-main, .modal) select:not([multiple], [size], .vt-app *) option:disabled { color: var(--text-3); background: none; cursor: not-allowed; }
 	/* a group's label: quiet, its choices as any other */
-	:is(.vt-main, .modal) select:not([multiple], [size], [style*="width:auto"], .vt-app *) optgroup { color: var(--text-3); font-weight: 600; }
+	:is(.vt-main, .modal) select:not([multiple], [size], .vt-app *) optgroup { color: var(--text-3); font-weight: 600; }
 	/* touch: each choice is a touch target, as the dropdown's */
 	@media (pointer: coarse) {
-		:is(.vt-main, .modal) select:not([multiple], [size], [style*="width:auto"], .vt-app *) option { min-block-size: var(--ctl-h); }
+		:is(.vt-main, .modal) select:not([multiple], [size], .vt-app *) option { min-block-size: var(--ctl-h); }
 	}
 }
 
@@ -1744,7 +1762,10 @@ table { border-collapse: separate; border-spacing: 0; width: 100%; }
 	position: sticky; top: var(--stick-top); z-index: 20;
 }
 
-/* cells: numbers and addresses never break, rate pairs stack */
+/* cells: numbers and addresses never break, rate pairs stack. The titles
+   are matched in English; under a translated one, menu-vantage.js marks
+   the same columns' cells .vt-nowrap (#111) */
+.td.vt-nowrap:not(.cbi-value-field),
 .td:not(.cbi-value-field)[data-title*="MAC" i], .td:not(.cbi-value-field)[data-title*="address" i], .td:not(.cbi-value-field)[data-title*="IPv" i], .td:not(.cbi-value-field)[data-title*="Gateway" i],
 .td:not(.cbi-value-field)[data-title*="Target" i], .td:not(.cbi-value-field)[data-title*="Source" i], .td:not(.cbi-value-field)[data-title*="DUID" i], .td:not(.cbi-value-field)[data-title="PID"],
 .td:not(.cbi-value-field)[data-title*="Metric" i], .td:not(.cbi-value-field)[data-title*="Priority" i], .td:not(.cbi-value-field)[data-title*="Remaining" i], .td:not(.cbi-value-field)[data-title*="Usage" i] {
@@ -1791,7 +1812,11 @@ table { border-collapse: separate; border-spacing: 0; width: 100%; }
 }
 
 .td.cbi-value-field.inactive { visibility: hidden; }
-.td.cbi-section-actions, .th.cbi-section-actions { text-align: right; white-space: nowrap; width: 1%; }
+.td.cbi-section-actions, .th.cbi-section-actions { white-space: nowrap; width: 1%; }
+/* the buttons end the row, the filter row's Reset with them; a title
+   over them (Static Lease) starts where they start, as every other
+   column's title does */
+.td.cbi-section-actions, .cbi-section-table-filter > .th.cbi-section-actions { text-align: right; }
 .td.cbi-section-actions > div:not(.btn, .cbi-button) { display: inline-flex; gap: 4px; flex-wrap: nowrap; align-items: center; }
 .td.cbi-section-actions .btn, .td.cbi-section-actions .cbi-button { padding: 0 10px; }
 /* three or more row actions: the main one plus ⋯ (menu-vantage.js
@@ -2022,6 +2047,9 @@ div:has(> .ifacebox > .ifacebox-head.cbi-tooltip-container) {
 	align-items: stretch !important; justify-items: stretch !important;
 }
 div:has(> .ifacebox > .ifacebox-head.cbi-tooltip-container) > .ifacebox { width: 100% !important; max-width: none !important; margin: 0 !important; }
+/* a counter stays on one line with its unit: ImmortalWrt prints two
+   decimals ("184.31 MiB"), and the unit dropped to a line of its own (#168) */
+.ifacebox-head.cbi-tooltip-container + .ifacebox-body > .cbi-tooltip-container { white-space: nowrap; }
 .ifacebox:has(.cbi-tooltip-container) > :first-child { border-radius: calc(var(--r-lg) - 1px) calc(var(--r-lg) - 1px) 0 0; }
 .ifacebox:has(.cbi-tooltip-container) > :last-child { border-radius: 0 0 calc(var(--r-lg) - 1px) calc(var(--r-lg) - 1px); }
 .ifacebox-head.active { background: var(--accent-soft); color: var(--accent-text); }
@@ -2230,9 +2258,16 @@ div:has(> .ifacebox > .ifacebox-head.cbi-tooltip-container) > .ifacebox { width:
 }
 body.modal-overlay-active { overflow: hidden; }
 body.modal-overlay-active #modal_overlay { display: block; }
+/* a plain dialog is sized by max-width, as in LuCI's own themes: a page
+   that needs it wider sets an inline max-width (Wireless and travelmate
+   scans, banIP's and adblock's maps: 90%), which a fixed width left at
+   720px (#128). LuCI's own kinds below keep a fixed width: nothing clears
+   that inline value, so after a scan it would stretch the Join form, the
+   changes dialog and the apply countdown too */
 #modal_overlay > .modal {
 	position: relative;
-	width: min(720px, 100%);
+	width: 100%;
+	max-width: 720px;
 	margin: 0 auto;
 	padding: var(--sp-5) var(--sp-6);
 	background: var(--s1);
@@ -2248,9 +2283,12 @@ body.modal-overlay-active #modal_overlay { display: block; }
 	border-bottom: 1px solid var(--line);
 	font-size: var(--fs-lg);
 }
-#modal_overlay > .modal.cbi-modal { width: min(960px, 100%); }
+/* showModal(null, ...) still adds the title, empty: no bar for it */
+#modal_overlay > .modal > h4:first-child:empty { display: none; }
+#modal_overlay > .modal.cbi-modal { width: min(960px, 100%); max-width: none; }
+#modal_overlay > .modal.uci-dialog { width: min(720px, 100%); max-width: none; }
 #modal_overlay > .modal .cbi-progressbar { width: 100%; max-width: none; }
-#modal_overlay > .modal:has(> textarea[readonly]) { width: min(1080px, 100%); }
+#modal_overlay > .modal:has(> textarea[readonly]) { width: min(1080px, 100%); max-width: none; }
 #modal_overlay > .modal > textarea[readonly] { max-width: 100%; }
 #modal_overlay > .modal .cbi-section { background: none; border: 0; padding: 0; margin: 0; box-shadow: none; }
 /* a modal's sections have no card padding, so nothing in them bleeds out
@@ -2277,6 +2315,7 @@ body.modal-overlay-active #modal_overlay { display: block; }
 /* apply / rollback countdown */
 #modal_overlay > .modal.alert-message {
 	width: min(520px, 100%);
+	max-width: none;
 	margin-top: 18vh;
 	padding: var(--sp-5) var(--sp-6);
 	border-left-width: 1px;
@@ -3541,6 +3580,11 @@ body[data-page="admin-system-filemanager"] .sort-button { border-color: var(--li
 	.vt-pal-overlay { padding: var(--sp-3); align-items: flex-start; }
 	.vt-pal { max-height: 80vh; }
 	.vt-pal-foot > span:not(.vt-pal-count) { display: none; }
+	/* a client, radio or network from the dashboard: its second text
+	   (address, network, access point) under its name, whole */
+	.vt-pal-two { flex-wrap: wrap; row-gap: 0; }
+	.vt-pal-two .vt-pal-title { flex-basis: 0; }
+	.vt-pal-two .vt-pal-path { order: 1; flex: 0 0 100%; max-width: none; white-space: normal; overflow-wrap: anywhere; }
 }
 
 /* touch, at any width: 16px text in fields (iOS zooms below that),

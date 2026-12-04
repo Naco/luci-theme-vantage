@@ -10,7 +10,7 @@
    usage: node server.js --mirror <dir> [--port 8025] [--theme-dir <htdocs/luci-static/name>]
                          [--theme <name>] [--templates <ucode/template dir>] [--rootfs <dir>]
                          [--app-dir <package dir>]... [--keep-uniwrt] [--[no-]synthetic] [--demo]
-                         [--wired | --big] [--multiwan] [--fullvpn]
+                         [--wired | --big] [--dsa] [--multiwan] [--fullvpn] [--aps] [--wg] [--tiles] [--traffic]
                          [--lang <LuCI language, e.g. de or zh_Hans>] [--fixtures <dir>]...
 
    Pages are rendered like the device does: the dispatcher logic below
@@ -22,7 +22,13 @@
    MACs/addresses, neutral hostname/SSIDs/client names, for screenshots.
 
    --wired serves the device as a router without Wi-Fi (wired.js): no
-   radios, the uplink renamed wan, synthetic lan/vpn/guest interfaces.
+   radios, the uplink renamed wan, synthetic lan/vpn/guest interfaces, a
+   router's firewall config.
+
+   --dsa (with --wired) makes lan1 and lan2 a DSA switch's ports, whose
+   kernel counters see a trickle, and answers luci.vantage.ports counters
+   with the chip's own (dsa.js). Without it that call answers as on a
+   device without a DSA port.
 
    --big serves the device as a larger access point (big.js): four radios,
    ten networks, 74 stations, five wired ports with hosts behind them.
@@ -33,6 +39,25 @@
    --fullvpn gives the 'vpn' WireGuard interface a default route at the
    uplink's metric, a full-tunnel VPN the kernel prefers (fullvpn.js);
    with --wired, --big and --multiwan too.
+
+   --aps answers vantage.collector report with paired access points
+   (aps.js): two reporting, one offline. Without it that object is absent,
+   as on a device with none paired.
+
+   --wg answers luci.wireguard getWgInstances with two WireGuard tunnels
+   and their peers (wg.js). Without it that object is absent and LuCI's
+   group for it not held, as on a device without luci-proto-wireguard
+   (unless the recording or a --fixtures plugin has the object).
+
+   --tiles answers two providers of dashboard tiles (tiles.js): the example
+   provider in tiles/ (vantage.tile.dns) and a modem stand-in, each granted
+   by an ACL group of its own. Without it no session holds such a grant and
+   the objects are absent, as on a device without a provider package.
+
+   --traffic answers luci.vantage.traffic hosts, luci-app-vantage-traffic's
+   per-device counters, for the wired hosts luci.vantage wired lists
+   (traffic.js), and holds that package's group. Without it the object is
+   absent and the group not held, as on a router without the package.
 
    --fixtures <dir> (repeatable) adds hand-written data for pages the
    recording lacks (fixtures.js): rpcd plugin stand-ins, uci configs, a small
@@ -63,7 +88,7 @@ const http = require('http');
 const path = require('path');
 const crypto = require('crypto');
 const { Engine } = require('./ut');
-const { Store, safe } = require('./store');
+const { Store, safe, staticUnder } = require('./store');
 const { Fixtures } = require('./fixtures');
 const i18n = require('../i18n/catalog');
 const policy = require('./policy');
@@ -71,6 +96,11 @@ const wired = require('./wired');
 const big = require('./big');
 const multiwan = require('./multiwan');
 const fullvpn = require('./fullvpn');
+const aps = require('./aps');
+const wg = require('./wg');
+const tiles = require('./tiles');
+const traffic = require('./traffic');
+const dsa = require('./dsa');
 
 /* ------------------------------------------------------------ arguments */
 
@@ -78,7 +108,9 @@ function parseArgs(argv) {
 	const o = { port: 8025, synthetic: true };
 	for (let i = 0; i < argv.length; i++) {
 		const m = /^--(mirror|port|theme-dir|theme|templates|rootfs|app-dir|lang|fixtures)(?:=(.*))?$/.exec(argv[i]);
-		if (!m) { if (argv[i] === '--keep-uniwrt') o.keepUniwrt = true; else if (argv[i] === '--synthetic') o.synthetic = true; else if (argv[i] === '--no-synthetic') o.synthetic = false; else if (argv[i] === '--demo') o.demo = true; else if (argv[i] === '--wired') o.wired = true; else if (argv[i] === '--big') o.big = true; else if (argv[i] === '--multiwan') o.multiwan = true; else if (argv[i] === '--fullvpn') o.fullvpn = true; else if (argv[i] === '-h' || argv[i] === '--help') o.help = true; else o.bad = argv[i]; continue; }
+		if (argv[i] === '--traffic') { o.traffic = true; continue; }
+		if (argv[i] === '--dsa') { o.dsa = true; continue; }
+		if (!m) { if (argv[i] === '--keep-uniwrt') o.keepUniwrt = true; else if (argv[i] === '--synthetic') o.synthetic = true; else if (argv[i] === '--no-synthetic') o.synthetic = false; else if (argv[i] === '--demo') o.demo = true; else if (argv[i] === '--wired') o.wired = true; else if (argv[i] === '--big') o.big = true; else if (argv[i] === '--multiwan') o.multiwan = true; else if (argv[i] === '--fullvpn') o.fullvpn = true; else if (argv[i] === '--aps') o.aps = true; else if (argv[i] === '--wg') o.wg = true; else if (argv[i] === '--tiles') o.tiles = true; else if (argv[i] === '-h' || argv[i] === '--help') o.help = true; else o.bad = argv[i]; continue; }
 		const v = (m[2] !== undefined) ? m[2] : argv[++i];
 		if (m[1] === 'app-dir') (o.appDirs = o.appDirs || []).push(v);
 		else if (m[1] === 'fixtures') (o.fixtures = o.fixtures || []).push(v);
@@ -87,13 +119,14 @@ function parseArgs(argv) {
 	return o;
 }
 
-const USAGE = 'usage: server.js --mirror <dir> [--port 8025] [--theme-dir <htdocs/luci-static/name>] [--theme <name>] [--templates <dir>] [--rootfs <dir>] [--app-dir <pkg>]... [--keep-uniwrt] [--no-synthetic] [--demo] [--wired | --big] [--multiwan] [--fullvpn] [--lang <lang>] [--fixtures <dir>]...';
+const USAGE = 'usage: server.js --mirror <dir> [--port 8025] [--theme-dir <htdocs/luci-static/name>] [--theme <name>] [--templates <dir>] [--rootfs <dir>] [--app-dir <pkg>]... [--keep-uniwrt] [--no-synthetic] [--demo] [--wired | --big] [--dsa] [--multiwan] [--fullvpn] [--aps] [--wg] [--tiles] [--traffic] [--lang <lang>] [--fixtures <dir>]...';
 const opts = parseArgs(process.argv.slice(2));
 if (opts.help || opts.bad || !opts.mirror) {
 	console.error(opts.bad ? `unknown argument ${opts.bad}\n${USAGE}` : USAGE);
 	process.exit(2);
 }
 if (opts.wired && opts.big) { console.error(`--wired and --big are two different devices\n${USAGE}`); process.exit(2); }
+if (opts.dsa && !opts.wired) { console.error(`--dsa makes --wired's ports a switch's\n${USAGE}`); process.exit(2); }
 function readText(file) { try { return fs.readFileSync(file, 'utf8'); } catch (e) { return ''; } }
 
 const port = parseInt(opts.port, 10);
@@ -149,7 +182,8 @@ for (const d of opts.fixtures || []) {
 	if (!st || !st.isDirectory()) { console.error(`--fixtures ${d}: not a directory`); process.exit(2); }
 }
 const fixtures = new Fixtures(opts.fixtures);
-const store = new Store(path.resolve(opts.mirror), { synthetic: opts.synthetic, demo: !!opts.demo, fixtures });
+const mirrorDir = path.resolve(opts.mirror);
+const store = new Store(mirrorDir, { synthetic: opts.synthetic, demo: !!opts.demo, fixtures });
 
 /* --------------------------------------------------------------- device */
 
@@ -238,6 +272,10 @@ Object.assign(menuSpecs, appMenu);
 
 const recordedMenu = repairMenu(store.menu() || { action: { type: 'firstchild' }, children: {} }, '');
 const menu = mergeMenu(opts.keepUniwrt ? recordedMenu : dropUniwrt(recordedMenu), appMenu);
+
+/* --wired: a router's firewall config in place of the recorded access
+   point's (wired.js), the other lines' networks in its wan zone */
+if (opts.wired) store.uciReplace('firewall', wired.firewall([].concat(opts.multiwan ? [ multiwan.LINE.iface, multiwan.LINE.iface6 ] : [], opts.fullvpn ? [ fullvpn.VPN.iface ] : [])));
 
 /* fixture configs, before the packages' defaults: new configs are seeded,
    recorded ones only gain the sections they lack (e.g. a WireGuard
@@ -454,8 +492,23 @@ function buildUrl(...p) {
 
 /* the logged-in session's groups, as rpcd grants them to root (read and
    write '*'): every group of the packages' rpcd ACL files, for templates
-   that look at ctx.authacl (the theme's Appearance) */
-const ACL_GROUPS = {};
+   that look at ctx.authacl (the theme's Appearance); with --tiles the
+   providers' too (tiles.js). ACL_UBUS: the ubus objects and methods those
+   groups grant, what rpcd answers for the session's whole ACL (session
+   access without an object), which the dashboard reads for its provider
+   tiles */
+const ACL_GROUPS = {}, ACL_UBUS = {};
+function grantGroups(acl) {
+	for (const g of Object.keys(acl && typeof acl === 'object' ? acl : {})) {
+		if (!/^[A-Za-z0-9_.-]+$/.test(g)) continue;
+		ACL_GROUPS[g] = [ 'read', 'write' ];
+		for (const kind of [ 'read', 'write' ]) {
+			const u = acl[g] && acl[g][kind] && acl[g][kind].ubus;
+			for (const o of Object.keys(u && typeof u === 'object' ? u : {}))
+				if (Array.isArray(u[o])) ACL_UBUS[o] = [ ...new Set((ACL_UBUS[o] || []).concat(u[o].filter(x => typeof x === 'string'))) ];
+		}
+	}
+}
 for (const d of appDirs.concat(themeDir ? [ path.resolve(themeDir, '../../..') ] : [])) {
 	const adir = path.join(d, 'root/usr/share/rpcd/acl.d');
 	let files = [];
@@ -463,10 +516,11 @@ for (const d of appDirs.concat(themeDir ? [ path.resolve(themeDir, '../../..') ]
 	for (const f of files) {
 		let acl = null;
 		try { acl = JSON.parse(readText(path.join(adir, f))); } catch (e) {}
-		for (const g of Object.keys(acl && typeof acl === 'object' ? acl : {}))
-			if (/^[A-Za-z0-9_.-]+$/.test(g)) ACL_GROUPS[g] = [ 'read', 'write' ];
+		grantGroups(acl);
 	}
 }
+if (opts.tiles) grantGroups(tiles.acl());
+if (opts.traffic) grantGroups(traffic.acl());
 
 /* ucode environment the templates see */
 function templateEnv(req, resolved, loggedIn, form) {
@@ -571,7 +625,8 @@ function recorded404(file, size) {
 }
 
 /* /luci-static lookup: theme dir, theme package htdocs, mirror, rootfs www;
-   null: not found, false: recorded as a 404 */
+   null: not found, false: recorded as a 404. The file's real path, inside
+   its root's, and a recording's root inside the recording (staticUnder) */
 function staticFile(rel) {
 	const roots = [];
 	if (themeDir) {
@@ -579,11 +634,11 @@ function staticFile(rel) {
 		roots.push([ path.dirname(themeDir), rel ]);
 	}
 	for (const d of appDirs) roots.push([ path.join(d, 'htdocs/luci-static'), rel ]);
-	for (const d of store.staticDirs) roots.push([ path.join(d, 'luci-static'), rel, true ]);
+	for (const d of store.staticDirs) roots.push([ path.join(d, 'luci-static'), rel, mirrorDir ]);
 	roots.push([ path.join(rootfs, 'www/luci-static'), rel ]);
 	for (const [ root, r, mirrored ] of roots) {
-		const file = path.join(root, r);
-		if (!file.startsWith(root + path.sep)) continue;
+		const file = staticUnder(root, r, mirrored);
+		if (!file) continue;
 		let st;
 		try { st = fs.statSync(file); } catch (e) { continue; }
 		if (!st.isFile()) continue;
@@ -620,10 +675,51 @@ function ubusReply(msg) {
 		const devs = Array.isArray(all) && all[0] === 0 && all[1] && typeof all[1] === 'object' ? all[1] : null;
 		return Object.assign(reply, { result: devs && Object.prototype.hasOwnProperty.call(devs, args.name) ? [ 0, devs[args.name] ] : [ 4 ] });
 	}
+	/* the session's whole ACL (rpcd answers it to session access without
+	   an object and a function): its groups and the ubus grants of the
+	   packages' ACL files, as root has them */
+	if (object === 'session' && method === 'access' && !(args && args.object != null && args.function != null))
+		return Object.assign(reply, { result: [ 0, { 'access-group': Object.assign({}, ACL_GROUPS), ubus: JSON.parse(JSON.stringify(ACL_UBUS)) } ] });
+	/* providers of dashboard tiles: a --fixtures plugin's, else with
+	   --tiles tiles.js's, else absent */
+	if (/^vantage\.tile\./.test(object) && !store.plugins.has(object))
+		return Object.assign(reply, opts.tiles ? tiles.transform(object, method, args) : { error: { code: -32000, message: 'Object not found' } });
+	/* luci-app-vantage-traffic, its rpcd object and its ACL group: there
+	   with --traffic (traffic.js answers for the wired hosts this replay
+	   lists, as the other modes made them); else the group is not held
+	   and the object is absent, as on a router without the package */
+	if (object === 'session' && method === 'access' && args && args.scope === 'access-group' && args.object === 'luci-app-vantage-traffic')
+		return Object.assign(reply, { result: [ 0, { access: !!opts.traffic } ] });
+	if (object === 'luci.vantage.traffic')
+		return Object.assign(reply, opts.traffic ? traffic.transform(object, method, args,
+			ubusReply({ jsonrpc: '2.0', id: reply.id, method: 'call', params: [ sid, 'luci.vantage', 'wired', {} ] })) : { error: { code: -32000, message: 'Object not found' } });
+	/* luci-proto-wireguard, its rpcd object and its ACL group: there with
+	   --wg (wg.js answers the status call), or where the recording or a
+	   fixture's plugin has the object; else the group is not held and the
+	   object is absent, as on a device without the package */
+	if (!opts.wg && !store.plugins.has('luci.wireguard') && !store.objects.has('luci.wireguard')) {
+		if (object === 'session' && method === 'access' && args && args.scope === 'access-group' && args.object === 'luci-proto-wireguard')
+			return Object.assign(reply, { result: [ 0, { access: false } ] });
+		if (object === 'luci.wireguard')
+			return Object.assign(reply, { error: { code: -32000, message: 'Object not found' } });
+	}
+	if (opts.wg && object === 'luci.wireguard' && method === 'getWgInstances')
+		return Object.assign(reply, wg.transform(object, method, args, null));
+	/* the dashboard's switch counters plugin (luci.vantage.ports): with
+	   --dsa the chip's counters for --wired's ports (dsa.js), else the
+	   plugin's answer on a device without a DSA port */
+	if (object === 'luci.vantage.ports')
+		return Object.assign(reply, method === 'counters' ? { result: [ 0, opts.dsa ? dsa.counters(Date.now() / 1000) : dsa.NONE ] } : { error: { code: -32601, message: 'Method not found' } });
+	/* the collector service runs only with an access point paired:
+	   without --aps the object is absent, as uhttpd answers one */
+	if (object === 'vantage.collector')
+		return Object.assign(reply, opts.aps ? aps.transform(object, method, args, null) : { error: { code: -32000, message: 'Object not found' } });
 	const r = store.call(object, method, args || {});
-	const dev = opts.wired ? wired.transform(object, method, args, r) : opts.big ? big.transform(object, method, args, r) : r;
+	const dev0 = opts.wired ? wired.transform(object, method, args, r) : opts.big ? big.transform(object, method, args, r) : r;
+	const dev = opts.dsa ? dsa.transform(object, method, args, dev0) : dev0;
 	const lines = opts.multiwan ? multiwan.transform(object, method, args, dev) : dev;
-	return Object.assign(reply, opts.fullvpn ? fullvpn.transform(object, method, args, lines) : lines);
+	const vpn = opts.fullvpn ? fullvpn.transform(object, method, args, lines) : lines;
+	return Object.assign(reply, opts.aps ? aps.transform(object, method, args, vpn) : vpn);
 }
 
 async function handleUbus(req, res) {
@@ -761,7 +857,7 @@ async function handle(req, res) {
 			if (!missing.has(p) && missing.size < 4096) { missing.add(p); console.error(`[replay] static ${file === false ? '404 (as on the device)' : 'not found'}: ${safe(p)}`); }
 			return send(res, 404, 'text/plain', 'Not found');
 		}
-		head(res, 200, { 'Content-Type': MIME[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+		head(res, 200, { 'Content-Type': MIME[path.extname(p).toLowerCase()] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
 		return fs.createReadStream(file).pipe(res);
 	}
 	if (/^\/ubus(\/|$)/.test(p) || p.startsWith(SCRIPT + '/admin/ubus')) return handleUbus(req, res);
@@ -829,14 +925,18 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(port, '127.0.0.1', () => {
-	console.error(`[replay] http://127.0.0.1:${port}/  theme=${theme}${shellTheme ? ' (built-in shell templates)' : ''}`);
 	console.error(`[replay] templates: ${engine.roots.join(', ')}`);
 	console.error(`[replay] static: ${[ themeDir, ...appDirs.map(d => path.join(d, 'htdocs')), ...store.staticDirs, path.join(rootfs, 'www') ].filter(Boolean).join(', ')}`);
 	if (appDirs.length) console.error(`[replay] apps: ${appDirs.join(', ')} (menu: ${Object.keys(appMenu).join(', ') || 'none'})`);
 	console.error(`[replay] ${store.exact.size} recorded calls, ${store.series.size} time series (${store.interval} ms), ${store.exec.size} exec outputs`);
 	if (store.demo) console.error(`[replay] DEMO mode: recording pseudonymised (${store.demo.macs.size} MACs, ${store.demo.v4nets.size + store.demo.v4other.size} IPv4 networks/addresses, ${store.demo.v6nets.size} IPv6 prefixes, ${store.demo.names.size} names)`);
 	console.error(`[replay] synthetic data ${store.synthetic ? 'ON (realtime stats, conntrack list, wifi scan; --no-synthetic to disable)' : 'OFF'}`);
+	if (store.staticDirs.length || [ ...store.http.keys() ].some(u => u.startsWith(SCRIPT + '/admin/translations/')))
+		console.error("[replay] the recording's static files and translations run as script in the browser, in this origin: use a recording you trust, as you would code");
 	if (store.plugins.size) console.error(`[replay] plugins: ${[ ...store.plugins.keys() ].join(', ')}`);
 	if (fixtures.dirs.length) console.error(`[replay] fixtures: ${fixtures.dirs.join(', ')} (${fixtures.pluginFiles().length} plugin files, ${fixtures.configs().length} uci configs, ${fixtures.exec.size} exec outputs)`);
 	if (preview) console.error(`[replay] language ${preview.code} (${preview.lc}): catalogues from ${preview.dirs.join(', ')} over the recorded one`);
+	/* the address comes last: whoever waits for it (the tests do) has every
+	   line above it */
+	console.error(`[replay] http://127.0.0.1:${port}/  theme=${theme}${shellTheme ? ' (built-in shell templates)' : ''}`);
 });

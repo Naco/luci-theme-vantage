@@ -54,10 +54,14 @@ const NO_UCODE = UCODE ? false : 'no ucode binary (set UCODE=/path/to/ucode, e.g
    (no phy80211, #124) */
 const BRIDGES = [ 'br-lan', 'br-guest' ];
 const WIFI_NET = [ 'phy2g-ap0' ];
+/* Qualcomm qcawificfg80211's interfaces, named as their uci sections */
+const QCA_NET = [ 'ath0', 'ath1' ];
+const NETDEVS = [ 'eth0', 'ra0' ].concat(BRIDGES, WIFI_NET, QCA_NET);
 function fakeNet(dir, entries) {
 	const net = path.join(dir, 'net'), n = [].concat(entries, 0);
 	fs.mkdirSync(path.join(net, 'eth0'), { recursive: true });
 	fs.mkdirSync(path.join(net, 'ra0'));
+	QCA_NET.forEach(q => fs.mkdirSync(path.join(net, q)));
 	WIFI_NET.forEach(w => fs.mkdirSync(path.join(net, w, 'phy80211'), { recursive: true }));
 	BRIDGES.forEach((b, i) => {
 		fs.mkdirSync(path.join(net, b));
@@ -89,7 +93,7 @@ function spawnUcode(cases, source, entries, board) {
 		return spawnSync(UCODE, args, { encoding: 'utf8' });
 	} finally {
 		for (const f of [ file, plugin, boardFile ].concat(BRIDGES.map(b => path.join(dir, 'net', b, 'brforward')))) if (fs.existsSync(f)) fs.unlinkSync(f);
-		for (const d of BRIDGES.map(b => 'net/' + b).concat(WIFI_NET.map(w => 'net/' + w + '/phy80211'), WIFI_NET.map(w => 'net/' + w), [ 'net/ra0', 'net/eth0', 'net', '' ])) if (fs.existsSync(path.join(dir, d))) fs.rmdirSync(path.join(dir, d));
+		for (const d of BRIDGES.map(b => 'net/' + b).concat(WIFI_NET.map(w => 'net/' + w + '/phy80211'), WIFI_NET.map(w => 'net/' + w), QCA_NET.map(q => 'net/' + q), [ 'net/ra0', 'net/eth0', 'net', '' ])) if (fs.existsSync(path.join(dir, d))) fs.rmdirSync(path.join(dir, d));
 	}
 }
 
@@ -145,7 +149,7 @@ function runShim(cases) {
 		if (!Object.prototype.hasOwnProperty.call(shim.POLICY, c.method)) return { status: 3, reply: null, sections: orig, reverted };
 		if (!shim.argsOk(c.method, c.args)) return { status: 2, reply: null, sections: orig, reverted };
 		const reply = c.method === 'wireless'
-			? shim.wirelessReply((c.ubus || {})['network.wireless status'] ?? null, c.wireless_uci ?? null)
+			? shim.wirelessReply((c.ubus || {})['network.wireless status'] ?? null, c.wireless_uci ?? null, d => NETDEVS.includes(d), c.ifaces ?? null)
 			: c.method === 'wired' ? { hosts: shim.wired(c.fdb ?? null) }
 			: c.method === 'routes' ? { routes: shim.routes(c.lookup ?? null) }
 			: c.method === 'survey' ? { results: shim.survey((c.args || {}).device, (c.survey && typeof c.survey === 'object') ? c.survey[(c.args || {}).device] : null, d => WIFI_NET.includes(d)) }
@@ -178,6 +182,9 @@ const NAMES = [
 	[ '\u{1F4FA}'.repeat(49), false ],
 	[ ' '.repeat(40) + 'y'.repeat(48) + ' '.repeat(40), true, 'y'.repeat(48) ],
 	[ ' '.repeat(300) + 'y' + ' '.repeat(100), false ],
+	/* the raw cap in its largest form: 384 units that take three bytes each */
+	[ '\u3000'.repeat(336) + '\u4e2d'.repeat(48), true, '\u4e2d'.repeat(48) ],
+	[ '\u3000'.repeat(337) + '\u4e2d'.repeat(48), false ],
 	[ 'Café über 中文', true, 'Café über 中文' ],
 	[ '<img src=x onerror=alert(1)>', true, '<img src=x onerror=alert(1)>' ],
 	[ '\u{1F468}\u200d\u{1F4BB} desk', true, '\u{1F468}\u200d\u{1F4BB} desk' ],
@@ -250,6 +257,23 @@ const BOOLS = [
 	dev('r_true', '2g', '1', 'EHT20', { disabled: 'true' }),
 	dev('r_yes', '6g', '37', 'EHT160', { disabled: 'yes' }),
 	dev('r_no', '2g', '6', 'EHT20', { disabled: 'false' })
+];
+
+/* uci wireless of Qualcomm's qcawificfg80211 (QSDK firmware such as
+   QWRT): wifi-iface sections named after their interface with no ifname,
+   and htmode HT20 to HT160 whatever the standard, which hwmode carries */
+const qdev = (name, hwmode, htmode, channel) => ({ '.name': name, '.type': 'wifi-device', type: 'qcawificfg80211', hwmode, htmode, channel, country: 'US', macaddr: '02:00:5E:00:53:C0' });
+const qwif = (name, device, extra) => Object.assign({ '.name': name, '.type': 'wifi-iface', device, mode: 'ap', network: 'lan' }, SECRETS, extra);
+const QCA = [
+	qdev('wifi0', '11axa', 'HT160', '44'),
+	qwif('ath0', 'wifi0', { ssid: 'Home', encryption: 'psk2+ccmp' }),
+	qdev('wifi1', '11axg', 'HT40', 'auto'),
+	qwif('ath1', 'wifi1', { ssid: 'Home', encryption: 'psk-mixed' }),
+	qwif('ath9', 'wifi0', { ssid: 'Not created' }),
+	qwif('guest', 'wifi1', { ssid: 'Taken', ifname: 'ath1' }),
+	qdev('wifi2', '11ac', 'HT80', '149'),
+	qwif('ath2', 'wifi2', { ssid: 'Off', disabled: '1' }),
+	qdev('wifi3', '11ng', 'VHT80', '1')
 ];
 
 /* a route lookup's answer as ucode's rtnl gives it (RTM_GETROUTE with
@@ -413,7 +437,35 @@ const SURVEY_CASES = [
 	{ method: 'survey', args: { device: [ 'phy2g-ap0' ] } },
 	{ method: 'survey', args: { device: 'phy2g-ap0', extra: 'x' } }
 ];
-const ALL = BEHAVIOUR.concat(NAME_CASES, MAC_CASES, SURVEY_CASES);
+const QCA_CASES = [ { method: 'wireless', ubus: {}, wireless_uci: QCA } ];
+/* #164: the kernel's wireless interfaces as ucode's nl80211 dumps them (iftype 3: an access point, 4: AP_VLAN, the
+   interface hostapd makes for a VLAN its network hands out, or for a WDS station), in the kernel's order */
+const AP_ADDR = '02:00:5e:00:53:a0';
+const nlIf = (ifname, iftype, mac, wiphy, extra) => Object.assign({ ifname, dev: ifname, iftype, mac, wiphy }, extra);
+const NL_IFACES = [
+	nlIf('wlan0.3', 4, AP_ADDR, 0), nlIf('phy2g-ap0', 3, AP_ADDR.toUpperCase(), 0, { ssid: 'Home' }), nlIf('wlan0.1', 4, AP_ADDR, 0),
+	nlIf('phy2g-ap0.sta1', 4, AP_ADDR, 0, { '4addr': 1 }), nlIf('phy2g-sta0', 2, '02:00:5e:00:53:a1', 0),
+	/* that address on another wiphy, an address of no access point, and what is no interface at all */
+	nlIf('wlan9.1', 4, AP_ADDR, 1), nlIf('wlan8.1', 4, '02:00:5e:00:53:a9', 0),
+	nlIf('bad name', 4, AP_ADDR, 0), nlIf('wlan7.1', 4, 'junk', 0), nlIf('wlan6.1', 4, AP_ADDR, '0'), nlIf('wlan5.1', '4', AP_ADDR, 0), 'junk', null
+];
+const withIfaces = ifaces => ({ method: 'wireless', ubus: { 'network.wireless status': WIRELESS }, ifaces });
+const VLAN_CASES = [
+	withIfaces(NL_IFACES),
+	/* no dump, one cut short, a single message: none */
+	withIfaces(null), withIfaces(false), withIfaces(NL_IFACES[0]),
+	/* two access points with one address on a wiphy: the VLAN interface is neither's */
+	withIfaces([ nlIf('phy2g-ap0', 3, AP_ADDR, 0), nlIf('phy2g-sta0', 3, AP_ADDR, 0), nlIf('wlan0.1', 4, AP_ADDR, 0) ]),
+	/* 32 in all */
+	withIfaces([ nlIf('phy2g-ap0', 3, AP_ADDR, 0) ].concat(Array.from({ length: 40 }, (_, i) => nlIf('v' + String(i).padStart(2, '0'), 4, AP_ADDR, 0)))),
+	/* and for a radio read from the config */
+	{ method: 'wireless', ubus: {}, wireless_uci: MTK, ifaces: [ nlIf('ra0', 3, AP_ADDR, 0), nlIf('ra0.7', 4, AP_ADDR, 0) ] },
+	/* an interface may be named anything a device may: these are names of JavaScript's own */
+	{ method: 'wireless', ubus: { 'network.wireless status': { radio0: { up: true, config: {}, interfaces: [ 'constructor', '__proto__', 'toString' ].map(n => ({ section: n, ifname: n, config: { mode: 'ap', ssid: n } })) } } },
+		ifaces: [ nlIf('constructor', 3, AP_ADDR, 0), nlIf('v1', 4, AP_ADDR, 0), nlIf('__proto__', 3, '02:00:5e:00:53:b0', 0), nlIf('v2', 4, '02:00:5e:00:53:b0', 0),
+			nlIf('toString', 3, '02:00:5e:00:53:b1', 0), nlIf('v3', 4, '02:00:5e:00:53:b1', 0) ] }
+];
+const ALL = BEHAVIOUR.concat(NAME_CASES, MAC_CASES, SURVEY_CASES, QCA_CASES, VLAN_CASES);
 
 /* -------------------------------------------------------------- tests */
 
@@ -483,6 +535,22 @@ test('stand-in: wireless keeps the fields the view reads and no secret', () => {
 	assert.equal(sta.config.encryption, 'wpa2+ccmp', 'anything beyond the mode string is dropped');
 	assert.deepEqual(sta.config.network, [ 'wwan' ]);
 	assert.deepEqual(runShim(BEHAVIOUR)[22].reply, {});
+});
+
+test('stand-in: an access point interface names the interfaces of its VLANs, from the kernel\'s dump (#164)', () => {
+	const r = runShim(VLAN_CASES).map(x => x.reply);
+	const vlans = x => x.radio0.interfaces.map(i => [ i.ifname, 'vlans' in i ? i.vlans : null ]);
+	assert.deepEqual(vlans(r[0]), [ [ 'phy2g-ap0', [ 'wlan0.1', 'wlan0.3' ] ], [ 'phy2g-sta0', null ] ],
+		'its address on its wiphy, in name order; not a WDS station\'s, another wiphy\'s or another address\'s');
+	for (const i of [ 1, 2, 3, 4 ]) assert.deepEqual(vlans(r[i]), [ [ 'phy2g-ap0', null ], [ 'phy2g-sta0', null ] ], 'case ' + i);
+	assert.equal(r[5].radio0.interfaces[0].vlans.length, 32);
+	assert.deepEqual(r[6].MT7990_1_1.interfaces.filter(i => i.ifname === 'ra0')[0].vlans, [ 'ra0.7' ]);
+	assert.deepEqual(r[7].radio0.interfaces.map(i => [ i.ifname, i.vlans ]), [ [ 'constructor', [ 'v1' ] ], [ '__proto__', [ 'v2' ] ], [ 'toString', [ 'v3' ] ] ]);
+	/* nothing else of the reply moves */
+	const plain = runShim([ { method: 'wireless', ubus: { 'network.wireless status': WIRELESS } } ])[0].reply;
+	r[0].radio0.interfaces.forEach(i => delete i.vlans);
+	assert.deepEqual(r[0], plain);
+	assert.deepEqual(r[1], plain);
 });
 
 test('the model accepts what wireless returns', () => {
@@ -776,6 +844,37 @@ test('model: a radio from the config shows its configured Wi-Fi 7 mode and is up
 	assert.deepEqual(model.build({ wifi, iwinfo: { ra0: {}, ra2: {} } }).radios.map(r => r.up), [ false, false, false, false ]);
 });
 
+test('stand-in: qcawificfg80211 sections without ifname are named after their interface, and HT modes follow hwmode', () => {
+	const r = runShim(QCA_CASES)[0].reply;
+	assert.deepEqual(Object.keys(r), [ 'wifi0', 'wifi1', 'wifi2', 'wifi3' ]);
+	assert.doesNotMatch(JSON.stringify(r), /SECRET/);
+	assert.deepEqual(r.wifi0, {
+		up: false, pending: false, disabled: false, source: 'config',
+		config: { band: null, channel: '44', htmode: 'HE160', country: 'US', txpower: null, disabled: null },
+		interfaces: [
+			{ ifname: 'ath0', section: 'ath0', config: { ssid: 'Home', mode: 'ap', hidden: null, encryption: 'psk2+ccmp',
+				ieee80211w: null, ieee80211r: null, ieee80211k: null, ieee80211v: null, network: [ 'lan' ], macaddr: null } }
+		]
+	}, 'ath9 is not a device: left out');
+	assert.deepEqual(r.wifi1.interfaces.map(i => [ i.ifname, i.section, i.config.ssid ]), [ [ 'ath1', 'ath1', 'Home' ] ], 'the first section to claim ath1 wins');
+	assert.deepEqual([ 'wifi1', 'wifi2', 'wifi3' ].map(n => r[n].config.htmode), [ 'HE40', 'VHT80', 'VHT80' ], 'hwmode gives the standard; other htmodes stay');
+	assert.deepEqual(r.wifi2.interfaces, [], 'a disabled section claims nothing');
+	/* only qcawificfg80211: mtkwifi's sections without ifname stay out */
+	assert.ok(!runShim([ BEHAVIOUR[24] ])[0].reply.MT7990_1_2.interfaces.some(i => i.section === 'noname'));
+});
+
+test('model: a qcawificfg80211 radio from the config reads as Wi-Fi 6 on the band iwinfo reports', () => {
+	const model = load('vantage.model');
+	const wifi = runShim(QCA_CASES)[0].reply;
+	const iw = (channel, frequency, bssid) => ({ mode: 'Master', ssid: 'Home', bssid, channel, frequency, txpower: 20 });
+	const m = model.build({ wifi, iwinfo: { ath0: iw(44, 5220, '02:00:5E:00:53:C1'), ath1: iw(6, 2437, '02:00:5E:00:53:C2') } });
+	assert.deepEqual(m.radios.filter(x => x.up).map(x => [ x.id, x.band, x.gen, x.width, x.htmode ]), [
+		[ 'wifi0', '5g', 'Wi-Fi 6', 160, 'HE160' ],
+		[ 'wifi1', '2g', 'Wi-Fi 6', 40, 'HE40' ]
+	]);
+	assert.deepEqual(m.ssids.map(x => [ x.ifname, x.ssid, x.band, x.up ]), [ [ 'ath0', 'Home', '5g', true ], [ 'ath1', 'Home', '2g', true ] ]);
+});
+
 test('model: a radio netifd reports keeps iwinfo\'s mode over the configured one', () => {
 	const model = load('vantage.model');
 	const wifi = { radio0: { up: true, config: { band: '6g', channel: '37', htmode: 'EHT160' }, interfaces: [ { ifname: 'phy6g-ap0', config: { ssid: 'Home', mode: 'ap' } } ] } };
@@ -818,6 +917,21 @@ test('stand-in: thermal reads the zones of a fixtures file system, none without 
 	assert.deepEqual(load('vantage.model').temps(ZONES_OUT).map(t => t.name), [ 'tsens_tz_sensor11', 'cpu-thermal', 'thermal_zone1' ]);
 });
 
+/* 'wpa2/tkip+aes': the older separator before the ciphers, which netifd still reads */
+test('ucode plugin: an encryption with a slash before its ciphers is passed on whole, and nothing beyond the mode string', { skip: NO_UCODE }, () => {
+	const ifc = (ifname, encryption) => ({ section: ifname, ifname, config: { mode: 'ap', ssid: 'Home', encryption } });
+	const status = { radio0: { up: true, config: { band: '5g', channel: '36' }, interfaces: [
+		ifc('wl0', 'wpa2/tkip+aes'), ifc('wl1', 'psk2/tkip'), ifc('wl2', 'psk2/tkip key=SECRET-11'), ifc('wl3', 'psk2/tkip\\x'), ifc('wl4', 'psk2/' + 'tkip+'.repeat(20)) ] } };
+	const r = runUcode([ { method: 'wireless', ubus: { 'network.wireless status': status } } ])[0].reply;
+	const enc = r.radio0.interfaces.map(i => i.config.encryption);
+	assert.deepEqual(enc.slice(0, 4), [ 'wpa2/tkip+aes', 'psk2/tkip', 'psk2/tkip', 'psk2/tkip' ], 'the slash and the ciphers; a space, a key or a backslash ends it');
+	assert.equal(enc[4].length, 40, 'and 40 characters at most');
+	assert.doesNotMatch(JSON.stringify(r), /SECRET/);
+	/* what the browser makes of them */
+	const wifi = load('vantage.wifi');
+	assert.deepEqual(enc.slice(0, 2).map(e => wifi.security(e).tone), [ 'weak', 'weak' ]);
+});
+
 test('ucode plugin: thermal reads the same file system alike', { skip: NO_UCODE }, () => {
 	const { dir, sys } = fakeThermal();
 	const src = fs.readFileSync(PLUGIN, 'utf8');
@@ -838,6 +952,26 @@ test('ucode plugin: same results as the stand-in for every case', { skip: NO_UCO
 	assert.equal(u.length, ALL.length);
 	for (let i = 0; i < ALL.length; i++)
 		assert.deepEqual(norm(u[i]), norm(s[i]), `case ${i}: ${JSON.stringify(ALL[i]).slice(0, 160)}`);
+});
+
+test('ucode plugin: a name over 1152 bytes is refused before it is decoded', { skip: NO_UCODE }, () => {
+	/* decode() takes an array for every character: a copy whose decode()
+	   stops on more bytes than 384 units can take shows it is never
+	   handed them */
+	const src = fs.readFileSync(PLUGIN, 'utf8'), at = 'function decode(s) {\n';
+	assert.ok(src.includes(at), 'insertion point');
+	const copy = src.replace(at, at + "\tif (length(s) > 1152)\n\t\tdie('decode: ' + length(s) + ' bytes');\n");
+	const most = '\u3000'.repeat(336) + '\u4e2d'.repeat(48);
+	assert.equal(Buffer.byteLength(most), 1152);
+	const cases = [ most, most + 'x', '\u4e2d'.repeat(385), '\u{1F4FA}'.repeat(289), 'x'.repeat(100000) ].map(name => ({ method: 'set_alias', args: { mac: MAC, name } }));
+	const r = spawnUcode(cases, copy);
+	assert.equal(r.status, 0, r.stderr);
+	const out = JSON.parse(r.stdout);
+	assert.deepEqual(out[0].reply, { ok: true, op: 'add', mac: MAC }, 'the largest input that can pass still does');
+	assert.equal(out[0].sections[0].name, '\u4e2d'.repeat(48));
+	assert.deepEqual(out.slice(1).map(x => x.reply), Array(4).fill({ ok: false, error: 'name-too-long' }));
+	/* and the stand-in says the same */
+	assert.deepEqual(runShim(cases).map(x => x.reply), out.map(x => x.reply));
 });
 
 test('ucode plugin: the test doubles stop a copy that writes wireless, reads another config, calls another object or writes over netlink', { skip: NO_UCODE }, () => {
@@ -867,6 +1001,64 @@ test('ucode plugin: compiles as rpcd loads it', { skip: NO_UCODE }, () => {
 	/* imports resolve against the test doubles; the device has the real modules */
 	const r = spawnSync(UCODE, [ '-L', path.join(__dirname, 'ucode/stubs'), '-c', '-o', '/dev/null', PLUGIN ], { encoding: 'utf8' });
 	assert.equal(r.status, 0, r.stderr);
+});
+
+/* rpcd runs each ucode script in a VM of its own and frees the VM of one
+   that fails to load. ucode before late 2024 (OpenWrt 23.05, vendor
+   firmware built on it) keeps the uci, ubus and fs modules' types in
+   variables that the last script to load them sets: a plugin that loaded
+   them and then failed on rtnl or nl80211 (from another feed, unable to
+   load) would leave LuCI's own script, which uses all three, on freed
+   memory, which can crash rpcd and every login with it (#134). The plugin
+   loads the modules LuCI's script does not before those three, so such a
+   failure stops it first. */
+const LUCI_SHARED = [ 'uci', 'ubus', 'fs' ];
+
+/* [ { module, names } ] in source order; names null for `import * as` */
+function pluginImports() {
+	const re = /^import\s+(?:\{([^}]*)\}|\*\s+as\s+\w+)\s+from\s+'([^']+)';/gm;
+	return [ ...fs.readFileSync(PLUGIN, 'utf8').matchAll(re) ].map(m =>
+		({ module: m[2], names: m[1] == null ? null : m[1].split(',').map(n => n.trim().split(/\s+/)[0]).filter(Boolean) }));
+}
+
+test('ucode plugin: imports uci, ubus and fs after every other module (#134)', () => {
+	const mods = pluginImports().map(i => i.module);
+	assert.ok(mods.includes('rtnl') && mods.includes('nl80211'), mods.join(', '));
+	const first = mods.findIndex(m => LUCI_SHARED.includes(m));
+	assert.deepEqual(mods.slice(first).filter(m => !LUCI_SHARED.includes(m)), [], 'imported after uci, ubus or fs: ' + mods.join(', '));
+});
+
+/* the real plugin loaded under stand-ins that note each module's load in
+   order; `fail` names one whose load fails, as a failed dlopen() would:
+   { loaded, err, methods } */
+function loadPlugin(fail) {
+	const dir = mkTmp('vantage-imports-');
+	const harness = path.join(dir, 'load.uc');
+	for (const { module, names } of pluginImports())
+		fs.writeFileSync(path.join(dir, module + '.uc'), "'use strict';\n" +
+			`push(global.LOADED, ${JSON.stringify(module)});\n` +
+			(module === fail ? `die(${JSON.stringify(module + ' stand-in: cannot load')});\n` : '') +
+			'function f() {}\nconst C = {};\n' +
+			`export { ${(names || [ 'request' ]).map(n => 'f as ' + n).concat(names ? [] : [ "C as 'const'" ]).join(', ')} };\n`);
+	fs.writeFileSync(harness, "'use strict';\nglobal.LOADED = [];\nlet err = null, obj = null;\n" +
+		"try { obj = loadfile(PLUGIN, { raw_mode: true })()?.['luci.vantage']; } catch (e) { err = e.message; }\n" +
+		"print(sprintf('%J\\n', { loaded: global.LOADED, err, methods: obj ? sort(keys(obj)) : null }));\n");
+	const r = spawnSync(UCODE, [ '-L', dir, '-D', 'PLUGIN=' + PLUGIN, harness ], { encoding: 'utf8' });
+	assert.equal(r.status, 0, r.stderr);
+	return JSON.parse(r.stdout);
+}
+
+test('ucode plugin: a module that cannot load stops it before uci, ubus and fs are loaded (#134)', { skip: NO_UCODE }, () => {
+	const mods = pluginImports().map(i => i.module);
+	const ok = loadPlugin(null);
+	assert.deepEqual(ok.loaded, mods, ok.err);
+	assert.ok(ok.methods && ok.methods.includes('wireless'), JSON.stringify(ok));
+	for (const m of mods.filter(x => !LUCI_SHARED.includes(x))) {
+		const r = loadPlugin(m);
+		assert.match(String(r.err), new RegExp(m + ' stand-in: cannot load'), m);
+		assert.equal(r.methods, null, m);
+		assert.deepEqual(r.loaded.filter(x => LUCI_SHARED.includes(x)), [], `${m} failed after ${r.loaded.join(', ')}`);
+	}
 });
 
 /* ucode compiles a regular expression literal each time the code reaches it,
