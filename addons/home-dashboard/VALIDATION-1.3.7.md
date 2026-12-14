@@ -14,6 +14,14 @@ The fork integrates upstream commit `007392c1c06b6b935a06b29d387b0cbb92119609`. 
 - Three overlay tests passed, including rejection of altered inputs and overlapping edits. All seven generated resources matched the output manifest. The selected 16 upstream Node suites reported 507 passes, 88 skips, no failures. This was a partial run without the ucode toolchain.
 - Local Chromium replay under both themes showed switch ports, UniFi APs, correct counts for all access-filter buttons, the OpenVPN branch, and byte rates on the graph and samples. The physical radio uplinks kept their negotiated bit rates. No page exceptions occurred.
 
-## Deployment status
+## Radio-free routers
 
-The package simulation covered four packages and the previous release archive passed readback. The new dashboard adds read access to wireless station data and lets users with naming privileges set a port label and icon. Review those permission changes before installation. Live verification of this release is pending.
+When the wireless RPC succeeds without a payload, LuCI can unwrap the reply to numeric status `0`. The dashboard now treats that specific success as an empty radio table. A missing reply, a nonzero status, and the string `"0"` still fail the completeness check. This applies to both the source and the overlay. The view test covers all four cases.
+
+## Deployment verification
+
+The four packages passed simulation and the previous release archive passed readback. The updated dashboard uses `luci.vantage.stations` for radio station reads and `luci.vantage.set_port` for changes to a port label or icon by users with naming privileges. Review the two grants before deployment.
+
+Fresh authenticated sessions opened the live dashboard and native Status Overview after the radio fix. The dashboard showed the switch, separate Wi-Fi and VPN branches, all client categories, and rates in bytes per second. Each filter matched its displayed count. The graph and its tooltip used byte units. The native Overview showed the switch, clients and APs. The configured names stayed unchanged. The read method and the registration and scope of the write method were checked without editing a port.
+
+Both local theme replays passed again. The targeted model, polling and view regression run passed 340 tests with two skips. The policy suite passed all 50 tests on a copy with LF line endings and POSIX-style relative paths. The production theme stayed on Vantage.

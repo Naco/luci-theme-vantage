@@ -7288,6 +7288,18 @@ test('presence: empty ubus tables serialized as [] normalize to {} on wired-only
 		await self.fetch();
 		assert.equal(hintsCalls, 1, 'empty [] hints reply was cached');
 
+		/* rpc.js returns the status when the result array has no payload. */
+		wifiAns = () => Promise.resolve(0);
+		now += 5000;
+		const noRadio = await self.fetch();
+		assert.deepEqual([ noRadio.wifi, noRadio.wifiMissing, noRadio.clientsPartial ], [ {}, false, false ]);
+		for (const value of [ 1, null, '0' ]) {
+			wifiAns = () => Promise.resolve(value);
+			now += 5000;
+			const failed = await self.fetch();
+			assert.deepEqual([ failed.wifi, failed.wifiMissing, failed.clientsPartial ], [ null, true, true ]);
+		}
+
 		/* idle SSID returning { clients: [] } caches cleanly for 30 s */
 		wifiAns = () => Promise.resolve({ radio0: { up: true, config: { band: '5g' }, interfaces: [ { ifname: 'phy0-ap0', config: { mode: 'ap', ssid: 'Idle' } } ] } });
 		now += 5000;
