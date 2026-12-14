@@ -47,23 +47,35 @@ to build packages, podman.
    ```
 
    Open `http://127.0.0.1:8106/` (any login works) and reload after each
-   edit.
+   edit. Add `--app-dir luci-app-vantage-aps` and synthetic flags (`--aps`,
+   `--traffic`, `--wg`, `--upnp`, `--tiles`) when working on add-ons or
+   optional tiles.
 3. **Demo mode** (`--demo`) replaces addresses, MACs, SSIDs and names with
    documentation values. Use it for every screenshot you share.
+4. **Browser E2E without a mirror.** `dev/e2e/run.js` serves the real theme
+   and dashboard through a self-contained synthetic LuCI harness
+   (`dev/e2e/harness.js`, documentation addresses only) and runs layout,
+   viewport and interaction checks in Playwright (or local Chromium) without
+   needing a recording or rootfs.
 
 The dashboard must also work under Bootstrap: run the replay without
 `--theme-dir` to check.
 
 ## Checks
 
-Run these before opening a pull request; all must pass:
+Run `./dev/verify.sh` (or the individual checks below) before opening a pull
+request; all must pass:
 
 ```sh
+./dev/verify.sh               # runs all checks below; add --e2e for browser checks
+
 node --test tests/
+dev/i18n/update.sh --check
 node security-tests/check_dom_sinks.js
 node security-tests/test_templates.js
 node security-tests/test_acl_policy.js
 node security-tests/check_private_addresses.js [--require-mirror --mirror ../vantage-mirror]
+node dev/e2e/run.js           # optional local browser E2E suite
 ```
 
 When you add, change or remove a user-visible string, also run
@@ -87,6 +99,7 @@ Each package has its own catalogue, generated with LuCI's own tools:
 | theme | `luci-theme-vantage/po/templates/vantage-theme.pot` | `luci-theme-vantage/po/<lang>/vantage-theme.po` |
 | access points add-on | `luci-app-vantage-aps/po/templates/vantage-aps.pot` | `luci-app-vantage-aps/po/<lang>/vantage-aps.po` |
 | traffic add-on | `luci-app-vantage-traffic/po/templates/vantage-traffic.pot` | `luci-app-vantage-traffic/po/<lang>/vantage-traffic.po` |
+| Tailscale add-on | `luci-app-vantage-tailscale/po/templates/vantage-tailscale.pot` | `luci-app-vantage-tailscale/po/<lang>/vantage-tailscale.po` |
 
 `dev/i18n/update.sh` needs git, perl and GNU gettext (Debian/Ubuntu:
 `apt install gettext`; macOS: `brew install gettext`). On its first run it
@@ -101,7 +114,7 @@ fetches LuCI's i18n scripts at the commit the pinned SDK builds with
 dev/i18n/update.sh --add de
 ```
 
-This creates the four catalogues from the templates. Translate them with any
+This creates the five catalogues from the templates. Translate them with any
 PO editor (Poedit, Lokalize, or a text editor): fill in each `msgstr`. An
 empty `msgstr` keeps the English text, so you can translate in several
 steps.
@@ -157,7 +170,8 @@ helper, run `dev/i18n/update.sh` and commit the templates with it.
 
 CI builds one language package per package and language
 (`luci-i18n-vantage-<lang>`, `luci-i18n-vantage-theme-<lang>`,
-`luci-i18n-vantage-aps-<lang>` and `luci-i18n-vantage-traffic-<lang>`,
+`luci-i18n-vantage-aps-<lang>`, `luci-i18n-vantage-traffic-<lang>` and
+`luci-i18n-vantage-tailscale-<lang>`,
 with `<lang>` as LuCI's package suffix, e.g. `zh-cn`) and checks each against
 your catalogues; there is nothing else to set up.
 
@@ -175,7 +189,7 @@ your catalogues; there is nothing else to set up.
   entry and an allowlist entry in `security-tests/test_acl_policy.js`, with
   the reason in the pull request. The app stays read-only apart from its
   own `/etc/config/vantage`, which it writes only through its rpcd plugin
-  (`luci.vantage set_alias` and `set_quiet`, validated on the device); no group of the app
+  (`luci.vantage set_alias`, `set_port` and `set_quiet`, validated on the device); no group of the app
   grants uci writes (the theme's own group writes `/etc/config/vantage_theme`
   and nothing else), and nothing reads Wi-Fi keys. Changes to the plugin's name
   rules go into `names.js` and `dev/replay/vantage-plugin.js` as well;
@@ -190,7 +204,8 @@ your catalogues; there is nothing else to set up.
   idioms (`view.extend`, `baseclass.extend`, `rpc.declare`).
 - The app's JavaScript is ES5 style (`var`, function expressions); the
   theme's uses `const`/`let` and arrow functions. Match the file you edit.
-- No dependencies, CDNs or web fonts.
+- No dependencies, no CDNs, no fonts from another host. The theme's
+  fixed-width font is in its package; text uses the system's fonts.
 - Short comments that explain why.
 
 ## Pull requests
@@ -224,13 +239,17 @@ request. It then builds the packages with the pinned SDK.
 ## Releases
 
 1. Add the release to `CHANGELOG.md` (user-visible changes, newest
-   first), bump `PKG_VERSION` in the four Makefiles and the `VERSION`
+   first), bump `PKG_VERSION` in the five Makefiles and the `VERSION`
    lines of `overview.js` and `menu-vantage.js`
    (`tests/version.test.js` checks them), with the version in
    `overview.js`'s `NEWS_URL` (the "what's new" link;
    `tests/view.test.js` checks it), and commit.
 2. Build that commit locally for both releases:
    `dev/build/sdk-build.sh 25.12.6` and `dev/build/sdk-build.sh 24.10.8`.
+   Check the size estimates in `docs/INSTALL.md` against the release
+   builds. Sum the file sizes of the two core packages for the download
+   column. Sum `installed-size` from the SDK's `apk adbdump` and
+   `Installed-Size` from the ipk control files for the installed column.
 3. Commit both builds' hashes, `dist/25.12.6/SHA256SUMS` and
    `dist/24.10.8/SHA256SUMS` in one file, as
    `.release-manifests/v<version>.sha256`, push, then push the tag
@@ -270,9 +289,11 @@ screenshots and video again" ticked, or
 `gh workflow run ci.yml --ref main -f site=true`. The job "Republish the
 site page" fetches the package feeds as they are live, stops unless they
 are the latest release's and the keys on `main` are the live ones, and
-deploys them unchanged with the page from `main`. Don't start it while a
-release is being published, and after a failure start a new run instead
-of re-running an old one.
+deploys them unchanged with the page from `main`. Both Pages jobs use
+the same queue. Before each deployment attempt they compare both checksum
+lists and the signed apk index to the latest release. If a newer release
+has appeared, start a fresh run on main. Avoid rerunning old revisions of
+the workflow that predate these checks.
 
 ### Version numbers
 

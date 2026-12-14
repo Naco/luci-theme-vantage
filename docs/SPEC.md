@@ -20,8 +20,9 @@ port in one click, finding anything by typing — not from their look.
    noise values, placeholder model strings).
 4. Safe by construction: app in v1 writes only its own config, narrow ACLs, template and
    DOM security checks in CI.
-5. Small and offline: no CDNs, no web fonts, no frameworks, works on a
-   128 MB device, first paint under 1 s on the device's own web server.
+5. Small and offline: no CDNs, no fonts from another host, no
+   frameworks, works on a 128 MB device, first paint under 1 s on the
+   device's own web server.
 
 ### Non-goals (v1)
 
@@ -34,9 +35,10 @@ port in one click, finding anything by typing — not from their look.
 | Package | Contents | Depends |
 |---|---|---|
 | `luci-theme-vantage` | ucode templates, CSS, icons, `menu-vantage.js` (shell: rail, top bar, palette, tabs, indicators), login page, its rpcd ACL (`/etc/config/vantage_theme` only), that config | `+luci-base` |
-| `luci-app-vantage` | dashboard + inspector views under `admin/dashboard` (landing page), its rpcd ACL (reads + its own config only), its rpcd ucode plugin `luci.vantage` (key-free wireless status, temperatures, the bridges' wired hosts, the radios' channel survey, validated alias writes), its executable rpcd plugin `luci.vantage.ports` (a DSA switch's own port counters, read with `ethtool -S`), `/etc/config/vantage` | `+luci-base +rpcd +rpcd-mod-iwinfo +rpcd-mod-ucode +ucode-mod-uci +ucode-mod-ubus +ucode-mod-fs +ucode-mod-rtnl +ucode-mod-nl80211` (rpcd-mod-iwinfo, ucode-mod-fs, ucode-mod-rtnl and ucode-mod-nl80211 beyond luci-base; Wi-Fi images already have rtnl and nl80211, as wifi-scripts needs them); reverse DNS (`rpcd-mod-rrdns`), mDNS (`umdns`), `ethtool` (a DSA switch's own counters) and hostapd's ubus objects are optional and degrade |
+| `luci-app-vantage` | dashboard + inspector views under `admin/dashboard` (landing page), its rpcd ACL (reads + its own config only), its rpcd ucode plugin `luci.vantage` (key-free wireless status, temperatures, the wired hosts of its bridges and of its networks without one, the radios' channel survey, validated alias writes), its executable rpcd plugin `luci.vantage.ports` (a DSA switch's own port counters, read with `ethtool -S`), `/etc/config/vantage` | `+luci-base +rpcd +rpcd-mod-iwinfo +rpcd-mod-ucode +ucode-mod-uci +ucode-mod-ubus +ucode-mod-fs +ucode-mod-rtnl +ucode-mod-nl80211` (rpcd-mod-iwinfo, ucode-mod-fs, ucode-mod-rtnl and ucode-mod-nl80211 beyond luci-base; Wi-Fi images already have rtnl and nl80211, as wifi-scripts needs them); reverse DNS (`rpcd-mod-rrdns`), mDNS (`umdns`), `ethtool` (a DSA switch's own counters) and hostapd's ubus objects are optional and degrade |
 | `luci-app-vantage-aps` (optional) | the access points a router's dashboard shows, over SSH (section "Other access points"): the Network → Access points page, its rpcd ACL and ucode plugin `luci.vantage.pair` (pairing), the collector service (router) and the report command (access point) | `+luci-app-vantage +rpcd-mod-ucode +ucode-mod-fs +ucode-mod-ubus +ucode-mod-uci +ucode-mod-uloop`; Dropbear at run time (server on the access points, `dbclient` on the router), not as a dependency |
 | `luci-app-vantage-traffic` (optional, experimental) | per-device traffic for hosts that share a port of the router, from its connection tracking (section "Per-device traffic"): its rpcd ACL and an executable rpcd plugin, `luci.vantage.traffic`, which rpcd runs as a process of its own | `+luci-app-vantage +rpcd +ucode +ucode-mod-fs +ucode-mod-rtnl +ucode-mod-uci`; `kmod-nf-conntrack` with accounting at run time (a router's default), not as a dependency |
+| `luci-app-vantage-tailscale` (optional) | a read-only provider tile for the local Tailscale service | `+luci-app-vantage +ucode +ucode-mod-socket +ucode-mod-ubus +ucode-mod-uloop` |
 
 The theme is useful alone; the app alone works under any theme but is
 designed for Vantage. With both installed and another theme selected, the
@@ -109,10 +111,10 @@ everywhere: theme dir `vantage`, media URL `/luci-static/vantage`, uci
   shows the pick (auto, sun, moon) and cycles auto → the look the system
   doesn't have → the one it has → auto, so the first click always
   changes the page; it saves as Appearance does. Appearance sits under
-  the gear next to it. Appearance (this mode, what
+  the gear next to it. Appearance (this mode, the Text size, what
   shows next to the logo after login, the login and network path
   backgrounds, Motion when not in focus and, with the dashboard, Speed
-  units and Low-power router) is saved on the router for every
+  units, Client rates and Low-power router) is saved on the router for every
   browser, in `/etc/config/vantage_theme` (section `appearance`), by
   sessions holding the theme's rpcd group `luci-theme-vantage` (uci `set`,
   `commit` and `revert` on that config only; rpcd refuses commit and
@@ -216,13 +218,27 @@ everywhere: theme dir `vantage`, media URL `/luci-static/vantage`, uci
 - **Mobile** (≤ 720 px; the desktop side is written `width > 720px` so
   fractional widths fall on one side): the rail becomes a bottom bar
   (centred, scrolling from its first item when the categories do not
-  fit) with a bottom sheet for flyouts; forms stack; the page's action
+  fit) with a bottom sheet for flyouts; the top bar and this bottom bar
+  are frosted (translucent over a blur), and solid on iPhones and iPads
+  (`@supports (-webkit-touch-callout: none)`, which only WebKit on
+  Apple's touch systems knows, visionOS among them), because Safari 26 colours its own bars from the fixed
+  elements at the page's edges and a translucent one left them in the
+  other theme's colour after a switch; forms stack; the page's action
   bar keeps one row (labels wrap inside their buttons) and its Save &
   Apply menu opens upwards. Tables become cards using `td[data-title]`,
   in pages and in modals alike: header rows are hidden (not a named grid
   section's per-row name cell, which heads its card) and cells lose the
   fixed row height. Between 721 and 1180 px wide tables scroll inside
-  their card, never the page.
+  their card, never the page. A table's header row sticks under the top
+  bar while the page scrolls; in a box that scrolls on its own (an app's
+  list with a height, #206) it sticks at that box's top, which the
+  theme's script tells from the box's overflow when the table comes,
+  when it is moved, when a box around it changes its class or style, and
+  when the window is resized (a change of class or style alone asks only
+  the tables under it and reads no cell). In a dialog it sticks at the top of the
+  overlay, which is what scrolls there (the offset takes the overlay's
+  top padding off: a browser counts it from inside the padding; seen in
+  Chromium).
 - **Wide screens**: the content column is 1320 px wide, centred; on
   windows past about 1920 px it grows with them, keeping about 200 px
   clear on each side, up to 2400 px, so a 2K or 4K screen at 100 %
@@ -273,10 +289,17 @@ everywhere: theme dir `vantage`, media URL `/luci-static/vantage`, uci
   and is not used, and where LuCI's view cannot draw a rule the step
   shows no conditions); the System and Kernel Log filters
   are wrapping rows, and the log (a read-only viewer) keeps its own text
-  size on touch and wraps on phones. Phone cards use one inset for every
-  cell, hide empty cells, and give LuCI's wide columns (descriptions,
-  addresses) the card's width. A tooltip is never clipped by the box
-  that holds it and is sized to its text.
+  size on touch and wraps on phones, where it grows to its text so that
+  LuCI's Scroll to tail and Scroll to head reach its ends (in a browser
+  without CSS `field-sizing` it cannot grow, and keeps LuCI's unwrapped
+  lines there instead). The log is the text box after LuCI's Scroll
+  button row, on LuCI's two pages and on an app's log page alike; a text
+  box alone in `#content_syslog` (AntiBlock's Statistics) has no such
+  buttons and is a read-only viewer like any other: it wraps on phones
+  in every browser. Phone cards
+  use one inset for every cell, hide empty cells, and give LuCI's wide
+  columns (descriptions, addresses) the card's width. A tooltip is never
+  clipped by the box that holds it and is sized to its text.
 - **LuCI 24.10** markup is supported where it differs, detected by
   markup, never by version: Status → Overview's bare section headings
   (header row, memory and storage meters) and named table sections whose
@@ -291,6 +314,32 @@ everywhere: theme dir `vantage`, media URL `/luci-static/vantage`, uci
 - Add-ons: adblock and banIP pick their status palettes from the OS
   colour scheme; the theme sets their own light or dark palette from
   `html[data-darkmode]` instead, so they follow the theme toggle.
+  iStoreOS's QuickStart and Network Guide (#203) do the same with a
+  palette of their own: the theme sets the 20 variables in which its
+  light and dark form differ by the toggle, on their pages only
+  (`body[data-page]` starting `admin-quickstart` or
+  `admin-network_guide`), and under a dark theme
+  repaints what they colour outside that palette (device management's
+  inline colours, its active tab and row links, the pager, dialogs, the
+  home tiles, the quick action cards' titles, the Remote Domain card's
+  link, Network Guide's headings and `<code>`) in the theme's tokens.
+  From 0.18 the app names
+  the scheme it shows on `body[data-quickstart-theme]` (the OS's, unless
+  its own switch is set) and has rebuilt views with further palettes: on
+  a page that shows one of those, or where the app shows the opposite
+  scheme, the palette rules stand back, so two palettes are never mixed;
+  there the app decides. Network Guide lies on the theme's page, not on
+  a card, and follows the toggle in every state: 0.18's dark scheme
+  darkens `body` and has no dark colours for the guide, so under a light
+  theme its page keeps the theme's background and ink. One rule reaches
+  into a rebuilt view: 0.18's device management sets no background, so
+  under a dark theme while the app shows light its dark ink lay on the
+  theme's page; it gets the app's own soft surface (`--device-soft`)
+  there. Not
+  reached: charts the app paints on a canvas, and its action dialogs.
+  Written from the app's stylesheets (0.12.10 and 0.18.0) on
+  reconstructed markup, with the selectors of the reporter's own patch
+  (PR #226, tested on iStoreOS 24.10.8); iStoreOS cannot be run here.
 - **Row actions**: a table row with a main action (Edit, else LuCI's
   "important" button) and at least two others shows the main one and a ⋯
   menu with those, at one width so rows line up. Add, "important" and
@@ -331,14 +380,97 @@ reference only.
   accent, typography-led, softer.
 
 Either way: one accent colour only, status colours distinct from it,
-system font stacks, self-drawn SVG icons, WCAG AA contrast in both modes,
-visible focus, reduced-motion respected.
+the system's fonts for text, self-drawn SVG icons, WCAG AA contrast in
+both modes, visible focus, reduced-motion respected.
+
+Fixed-width text (logs, addresses, counters, code) is set in a font the
+theme carries, because a system's own "monospace" is not always
+fixed-width (#186): JetBrains Mono, SIL Open Font License 1.1, as two
+WOFF2 files the router serves from `luci-static/vantage/fonts/`, 25 kB
+together. `dev/fonts/build.sh` cuts them from the font's release: weights
+400 to 700, a selection of its Latin and Cyrillic (the second file is
+fetched only by a page that shows a character of its range), no layout
+features: no code ligatures, so `->` and `!=` in a log stay two
+characters, and one shape of zero. A character
+the files lack, and every other script, comes from the system's fonts.
+An inline `font-family: monospace` of a view (Diagnostics' output box,
+many an app's log) is set to the same font.
+The dashboard under another theme keeps the system's fixed-width font.
 
 One type scale for the theme and the dashboard: 10.5 / 12 / 13 / 14 /
-16 / 20 / 24 px (`--fs-*`, shared as `--v-fs-*`). Every font size comes
-from it, except the 16 px of fields on touch screens (iOS zooms into
-anything smaller); monospace text is set a few percent smaller than the
-text around it so it looks the same size.
+16 / 20 / 24 px at the browser's default text size of 16 px (`--fs-*`,
+shared as `--v-fs-*`), in rem, as every length of the theme's and the
+dashboard's stylesheets is (since 1.3.3, #208; in px before, when the
+browser's font size setting changed nothing). Never in em: text under a
+parent of font size 0 would be zero with it (the Wireless overview hides
+its separators so). One number, the root's font size, therefore scales
+the whole page, text, boxes, gaps, controls and icons alike: the
+browser's own text size times the **Text size** under Appearance (1×,
+1.25×, 1.5×, 2×; `html[data-vt-text]`, saved like the other picks, and
+read by the login page). A page at a larger size is the page of a
+narrower window, enlarged: 2× in a 1440 px window is the 720 px
+layout, twice as large.
+- What CSS cannot scale is a window's width in a media condition.
+  `text.js` (in the head, after the stylesheet) multiplies the px of
+  the theme's own `@media` conditions by root size / 16, and those of
+  the constructed sheets handed to it (the dashboard's); never another
+  app's. It does so again when the window is resized and when the
+  root's size changes without one (the browser's own text size, changed
+  under an open page): it watches a box one rem wide, `.vt-rem`, that it
+  puts in the body. `window.vantageText`: `apply()` after the size changed,
+  `adopt(sheet)`, `media(query)` (as `matchMedia`, whose listeners also
+  hear a change of the size). Container conditions are in rem or em and
+  need none of it. A pick dispatches `resize`, for whatever lays itself
+  out by the window; Appearance, which that closes, opens again under
+  its button with the focus where it was (the picked size, or another
+  group's control); scripts that measure work in units (px / root
+  size × 16: `layout.unit()`). The login page's grid and its packets
+  are 2rem apart.
+- A narrow window holds the size down: the root's size is at most the
+  window's width / 16.25, which leaves every page 260 units, where the
+  phone layout still holds (a 390 px phone comes to 1.5×), and never
+  under the browser's own size. Appearance then says what the pick
+  comes to ("This window is too narrow for more than 1.5×."). The rule
+  is `!important`: an app's stylesheet with a root size of its own
+  would otherwise resize every page of the theme.
+- Kept in px, and listed by `tests/tokens.test.js`, which fails on any
+  other: hairlines (0 and 1 px), `@media` conditions, icon strokes, the
+  16 px floor of a field, a touch control's 44 px (a finger does not
+  grow with the text: on a touch screen a control is 44 px or 2.25rem,
+  whichever is more; the phone bar's and the phone menu's links, a rule
+  card's switch and the row that opens an nftables table are 44 px or
+  their rem height, whichever is more; on the dashboard a radio's
+  summary row, and on touch its stat tiles, top talker rows, Wi-Fi
+  network rows, client cards, the path's cards and a kind chip's width,
+  not the compact path's lines), pill radii and what is parked
+  off-screen.
+- Not scaled, because LuCI draws them in pixels of its own: the plot of
+  the Realtime graphs (300 px high) and of Channel Analysis (400 px),
+  and inline margins of a few views. Their text and frames scale.
+- The dashboard under another theme has the same stylesheets, so it
+  follows that theme's root size: the browser's where the theme sets
+  none (Bootstrap, Material and most others), and no Text size.
+What holds text gives way to it: a text box's line height is 1.25rem or
+1.25 em, whichever is more; two container rules are in em and move with
+the text of their own box (a path leaf drops its address column below
+27em, a chart band its "no data" label below 5.72em of its own text,
+60 px at the default); the Throughput chart's minute labels are
+measured once laid out, and one that runs into an end label or into
+the minute before it is hidden; a Channel Analysis label wider than the
+plot keeps its beginning. On a phone the top bar's title gives way
+before a button leaves the screen, a client table narrower than one
+card gets one as wide as it is, and joined buttons wider than the page
+share its width. In the stacked network path no node is wider than its
+box; a paired access point's client rows in a node under 16em put the
+name on a line of its own, and so does every line of the compact path
+under 16.5rem (the name, then its count and its rate), where a
+network's band was cut before; a stat tile's part wider than its card
+breaks inside. Every font size comes from
+the scale; a field on a touch screen or a phone is 16 px at least (iOS
+zooms into anything smaller) and `--fs-lg` above that: the fields of
+pages and dialogs, the login's, the dashboard's, and the search
+palette's at every width; monospace text is set a few
+percent smaller than the text around it so it looks the same size.
 
 ## 4. App v1 (`luci-app-vantage`)
 
@@ -364,7 +496,32 @@ text around it so it looks the same size.
   are in name order until a column's header is clicked; that pick is
   kept per browser (`localStorage`), each list its own (#132: in order
   of live traffic the rows changed places at every poll). The cards of
-  the narrow layout have no header and keep that order. One more quick
+  the narrow layout have no header and keep that order. Sorted by its
+  Network column, a list that holds clients of two networks or more is
+  grouped (#178): a heading a network (its name, the VLAN its rows show,
+  the address this device has on it, how many of the rows shown are
+  there), the networks in the order picked, the clients of each by name
+  and those that left after them; one network shows no heading, and the
+  filter box and the quick filters leave the headings of the networks
+  that still have a row. A wired host's network is the one its bridge
+  (or bridge VLAN) or its adapter carries, else the bridge's name with
+  the VLAN; a station's is its SSID's. A paired access point's clients
+  and a station on a VLAN's interface (#164), whose network neither the
+  report nor `luci.vantage wireless` names, go under a network by the
+  first of their IPv4 addresses (host hints) that a network that is up
+  holds: the one with the longest prefix that holds it, whatever the
+  order of the interface dump; where two hold it as closely, not known
+  (an access point's station this device hears on its own bridge goes
+  under that bridge's network). That guess places the row under a
+  heading and does nothing else: the row, its details, the path and
+  every count outside the grouped list show no network for it, as
+  before. Without one, under "Network not known". Nothing is asked of
+  the device for it. "vlan 3" in the filter box finds the wired hosts
+  of that VLAN (#232): the one the bridge's table gives a host, which
+  its row shows as a tag; a bridge without VLAN filtering keeps none.
+  Beside those it finds what has "vlan 3" in its name or its network's,
+  not every row with a "vlan" and a 3 in it.
+  One more quick
   filter, Offline, lists the devices the administrator has named (the
   aliases) that are in neither list now, and shows only while there is
   one: by name, at most as many as there may be names (512), each with
@@ -379,8 +536,16 @@ text around it so it looks the same size.
   control of a connected client, which also removes the name. "In
   neither list" is all this device can tell: a wired device drops out
   of its list once the bridge forgets it (about five minutes without
-  traffic), which the details say; and while a bridge holds too many
-  entries to list, nobody is said to be offline. A wired
+  traffic; on a network without a bridge, five minutes after this device
+  last had it confirmed), which the details say; and while a bridge holds too many
+  entries to list, nobody is said to be offline. The same applies to a
+  truncated bridge list, full neighbour lists and failed reads needed
+  to locate clients. The headline identifies incomplete client data.
+  Selecting a network branch matches its exact interface and AP.
+  Selecting an aggregate SSID matches its whole name. A hidden Clients
+  tile can open for this visit without changing the saved layout.
+  Without signal, link rates or delivery measurements a client has no
+  experience score. A wired
   host alone on its port gets the port's link speed and traffic as its
   own; hosts sharing a port (a switch or another access point behind it)
   show the port as shared, with no speed or traffic of their own (but for
@@ -395,7 +560,16 @@ text around it so it looks the same size.
   that port's speed instead of the CPU port's. The network
   path adds a Wired branch, a node per port with the port's traffic, for
   hosts downstream of the device (not those on the uplink's port), with
-  or without Wi-Fi.
+  or without Wi-Fi. On a device without Wi-Fi, whose path shows its
+  networks, a network on an adapter of its own (`lan` on `eth0`, or on a
+  VLAN of one, `eth0.10`: no bridge, #178) leads to that port instead,
+  its node and the port's in one branch: the port with its hosts (one
+  alone: its name and link speed), its traffic on the network's node,
+  being that device's counters (in the port's tooltip as its total). A
+  network with no host yet has no port node; its first host builds the
+  path again with it. A bridge's ports stay under Wired, also beside
+  such a network: with VLANs one port can carry several networks, and
+  its traffic is theirs together.
 - **Inspectors** (drawers, deep-linkable; modal: while one is open,
   Tab and Shift+Tab wrap between its first and last control and come
   back to it from the page behind, another dialog on top keeps its own
@@ -428,6 +602,25 @@ text around it so it looks the same size.
   source tag is the only hint. An alias always wins. A named device
   that is not connected is not lost from view: the Clients tile lists it
   under Offline, where its name can be changed or removed too.
+- **Port names**: a `port` section of `/etc/config/vantage` (device,
+  name, icon; at most 64, checked as an alias is) names what a port leads
+  to, such as an access point that can't be paired. It is set in the
+  port's details, which its cell of the Ports tile opens, and which a
+  wired host's details lead to by their Port line: the form a device's
+  name has, for a login that may name things, stored by the plugin
+  (`luci.vantage set_port`). The name
+  replaces the device's in the network path, the Ports tile (not a swconfig
+  chip's ports) and the wired filter, and finds its hosts in the search;
+  the device stays in the tooltip. The icon `ap` gives the port's box a
+  paired access point's look. A name whose device the poll does not
+  report at all (an adapter that was unplugged) is listed
+  on the tile's last line for a login that may name things; its details
+  say that the port is not reported right now and remove the name
+  (`set_port` with an empty name). Reported is a port of the tile or a
+  device behind it, a VLAN device of the switch map, a line's device, a
+  wired host's port and any device netifd lists as present; nothing is
+  listed while the poll names no ports, and the removal checks again at
+  the click. A device with one port has no tile, so no such line.
 - **Insight over decoration**: per-client experience score with a reason,
   Wi-Fi generation badges and legacy-client flags, top talkers by live
   throughput, new/recently-gone clients, busiest radio; each insight links
@@ -437,16 +630,36 @@ text around it so it looks the same size.
   shows for it. A host on a shared port has none and stays out (the row
   would name a port, not a device), and so do the gateway and whoever
   else is on a line's port, whose traffic is the line's. A paired access
-  point's clients are not ranked, its stations and its wired hosts
-  alike: they push none of this device's own out. Nor is the access
-  point itself, which is alone on its port once its stations are
-  listed as its own: that port's traffic is theirs.
+  point's clients rank with this device's own (since 1.3.2, #204; before,
+  they were left out so that they pushed none of this device's out, and
+  a satellite's busiest client was in the Clients list beside the tile
+  but not in it): its stations and its wired hosts alone on a port
+  there, by the rate it reports for them, each row saying "via" and its
+  name. Not the access point itself, as a wired host or as a station
+  here (by the MAC it was paired with or another address it calls its
+  own, such as the radio of a wireless link): with its clients ranked
+  as their own, what it moves is theirs. A device is one row, whichever
+  list has it twice.
+  The tile is three rows tall, however many devices there are to rank;
+  where the layout stretched it, it lists further ones, ten in all at
+  most, as far as whole rows fit (#230). They add nothing to its height,
+  so they move no tile and it can shrink again. A poll's rebuild gives
+  the focus back to the row of the device that had it, wherever it
+  ranks now.
   Every row reads the same way round: a port counts like a radio, so
   what this device sent is the device's download. A wired host's row
   opens its details. The tile exists without Wi-Fi too, which gives a
   wired-only device five tiles (network path, throughput, system,
-  clients, top talkers); where every host there shares its port, the
-  tile says that none can be measured.
+  clients, top talkers); where every host there shares its port on this
+  device, the tile says that none can be measured; where a paired access
+  point's report gives a wired host no rate (it shares its port there,
+  or has no second counter sample yet: the report does not say which),
+  it says that no rates are available right now. "Nobody is moving data
+  right now." is said of measured rates only: a client without a rate
+  (a driver without byte counters, a first sample) is not idle. A paired
+  access point itself is no station for this text. The shares are shown
+  in whole percentage points handed out by largest remainder, a tie
+  going to the higher row, so the rows never total more than 100.
 - **Entity search**: under the Vantage theme the command palette (Ctrl+K
   or `/`) also finds, while the dashboard is open: the clients (Wi-Fi
   stations and wired hosts, a paired access point's with its name, and
@@ -482,8 +695,8 @@ text around it so it looks the same size.
   under the earlier tiles in its columns. A tile that ends above the
   next tile grows down to meet it when that tile spans all of its
   columns, so a short column leaves no hole above a wide tile (#173);
-  its content stays at its top, and a tile with another already under
-  part of it does not grow. Growing there moves no other tile and
+  its content stays at its top (Top talkers lists more devices there),
+  and a tile with another already under part of it does not grow. Growing there moves no other tile and
   leaves the page as long as it was. A tile only partly under the next
   one, and a column's last tile at the page's end, grow only to close a
   gap of up to 48 px (the chart and the radio cards, any gap): a short
@@ -493,9 +706,12 @@ text around it so it looks the same size.
   separately for wired devices) and validated on read: under the Vantage
   theme with the chart style on the router (see the theme toggle), else
   in `localStorage`, which also keeps this browser's copy. A layout on
-  the router names at most twelve tiles (nine exist: seven, and the
-  WireGuard and Ports tiles where the device has a tunnel or ports); the
-  theme and its template refuse a longer one. A stored
+  the router names at most thirteen tiles (ten exist: seven, and the
+  WireGuard, Ports and UPnP tiles where the device has a tunnel, ports
+  or LuCI's UPnP app); the theme and its template refuse a longer one.
+  An older theme keeps twelve: a layout of thirteen entries (every tile
+  of the dashboard's own and three provider tiles) is then kept in this
+  browser only, and the router keeps the one it had. A stored
   layout that leaves a tile out (a wired device's saved before it had
   Top talkers) gets it after the tile it follows by default, shown. A
   tile whose content shrinks keeps its height for 30 s,
@@ -540,12 +756,48 @@ text around it so it looks the same size.
   bridge's port): what that port carries for the access point's other
   networks is bridged on and counted once. The result reads a little high (the kernel counts a few bytes
   less a packet on the VLAN's device), and the counters since boot in
-  the line's details stay the device's. Known limit: with software flow
+  the line's details stay the device's. The main line, where it is one
+  port of a swconfig switch (its VLAN reaches this device as the line's
+  device, tagged or untagged, and has that one port, which is in no
+  other VLAN of the switch: `model.lineChip`), is counted by that
+  port's own counters where the device gives them
+  (`luci.vantage.ports`, below, which reads the port the board file
+  names as WAN): the chip counts the line and nothing else, with or
+  without flow offloading. A port another VLAN uses too (IPTV beside
+  the internet) is not taken: the chip would count both. The line is
+  the chip's from the port's first reading, which gives no rate yet,
+  and never shows another line's or the kernel's meanwhile. A poll that
+  brings no rate of the chip's (no reading, a counter that went back)
+  shows the last one measured there, for 20 s at most (by the browser's
+  clock) and as no new point of the history, then the kernel's again; a
+  poll without the switch map keeps the port, for 20 s since the map
+  last named it. The fast lane leaves such a line to the poll, and an
+  answer of its own that comes in late, or for a device that is no
+  longer the line's, changes nothing.
+  The other lines to the internet stay the kernel's.
+  Known limit, where the chip's counters are not to be had: with software flow
   offloading the kernel does not count on a VLAN's device what an
   offloaded connection brings in on it, only what it sends out there
   (measured on 24.10's kernel, a bridge over the VLAN's device): the
   line's upload is right, and its download still includes the upload.
   Hardware offloading was not measured.
+- **This device's addresses** (#213): the device's node in the network
+  path shows the one address that reaches it (the LAN's on a router, its
+  line's on an access point). A device with more networks has an IPv4
+  address on each: the node counts every other IPv4 address of a network
+  that is up, an access point's own LAN addresses among them, beside
+  that address ("+3 more"), except those the path shows already (its own
+  and each line's first); a click on the label lists them in the node,
+  each with its network's name, and closes the list again ("Show
+  fewer"); the list stays as it is over the polls. It lists sixteen,
+  then "+N more". The label's click is its own and does not open the device's
+  details; it is no control of its own for the keyboard, since the
+  details hold the same: a "Networks" section with every network that is
+  up or has an address, the lines to the internet among them, its device
+  where that has another name, and
+  each of its IPv4 addresses with its prefix and a Copy. Networks sharing
+  one device (an alias) are one entry with the addresses of both; a
+  network holds eight addresses at most here.
 - **WireGuard tile** (#129): where the device has a WireGuard tunnel, a
   tile lists each tunnel (interface, UDP listen port, number of peers)
   with its peers: the peer's description from the configuration, else
@@ -571,7 +823,9 @@ text around it so it looks the same size.
   made safe. The dashboard's ACL grants nothing for it. The view asks
   rpcd once a page whether the login holds LuCI's group
   `luci-proto-wireguard`, and only then calls, with the slow part of the
-  poll (every poll; every 30 s on a Low-power router). Any other login
+  poll (every poll or every 30 s on a Low-power router). The request runs
+  separately and the dashboard waits at most two seconds. WireGuard and
+  UPnP skip subsequent reads while their tiles are hidden. Any other login
   (one limited to the dashboard's read group), and a device without the
   package, makes no call and has no tile. Where the first answer says
   the call is not there (no such object, access denied) it is not asked
@@ -591,6 +845,76 @@ text around it so it looks the same size.
   layout arranged while no tunnel is reported keeps the tile's stored
   entry, hidden or not, where it was. A handshake dated ahead of the
   browser's clock counts as now.
+- **UPnP tile** (#185): where LuCI's UPnP app (`luci-app-upnp`) is
+  installed and the login may open its page, a tile lists the IPv4 port
+  maps clients on the network made through UPnP IGD, PCP or NAT-PMP, as
+  LuCI's own Status → Overview section and Services → UPnP IGD & PCP
+  page list them: the number of maps in its head ("8 IPv4 port maps";
+  "256 or more IPv4 port maps" where the reply had more than the view
+  looked at), then a row a map by external port (then protocol): the device it leads to, the client's
+  description of it (or, without one, its address and port), the
+  protocol and external port (with the device's port where that is
+  another, "TCP 8443 → 443") and the time left on its lease, counted by
+  the browser's clock from the answer, where the lease has an end. The
+  device goes by the dashboard's own name for its address (a station,
+  a wired host or a named device not connected now, with its avatar),
+  else by the name LuCI's plugin took from the host hints, else by its
+  address. Six rows, the rest behind "+n more". It only reads (no
+  delete button; LuCI's page has them) and stays neutral: every map
+  passed the router's own UPnP rules (by default high ports only, and
+  a client only for itself), and a port number says nothing certain of
+  what listens behind it, so no map is a warning or a health check.
+  With the service on and no map, or off (the answer cannot tell the
+  two apart: both list none), it says "No IPv4 port maps right now.";
+  when the maps cannot be read (no answer, none of its rules can be
+  read, or no rules and an error text in their place, as one build of
+  the plugin answers, #205) it says it cannot tell, never that there
+  are none. LuCI's
+  plugin reads the IPv4 maps only (fw4's `upnp_prerouting` chain, or
+  iptables' `MINIUPNPD`); what miniupnpd opens for a device's IPv6
+  address (a pinhole, unless `ipv6_disable` is set) is in no reply the
+  tile gets, and in none of LuCI's pages: a quiet last line says that
+  ports opened for IPv6 addresses are not listed here, under the maps
+  and under "No IPv4 port maps right now.", not with "can't tell". The data is LuCI's own `luci.upnp get_status` (luci-app-upnp's
+  rpcd plugin: `{ rules: [ { proto, extport, intaddr, intport, descr,
+  expires, host_hint } ] }`, read from LuCI 25.12's), checked again by
+  the view: protocol, ports, IPv4 address, text made safe and cut, the
+  first 256 rules looked at, one external port and protocol once; `expires` (the
+  lease's end less now, below zero for a map without an end) and the
+  description only where the lease file names the map, as the plugin
+  gives them. The dashboard's ACL grants nothing for it: the view asks
+  only where LuCI's menu, as loaded for the page, has
+  `admin/services/upnp` satisfied for this login, the entry the
+  firewall overview looks for to say UPnP is installed, which LuCI's
+  menu.d file gives only to a holder of the package's group
+  `luci-app-upnp`, whose read grants the call. Root holds every group;
+  a login limited to the dashboard's groups has no such page, makes no
+  call and has no tile. LuCI's plugin reads the lease file, runs `nft`
+  (and, through a shell, `iptables`) and then reads the host hints, on
+  every call and inside rpcd: the view asks with the slow part of the
+  poll, at most every 30 s (maps change when a client asks, and the
+  time left runs on in the browser), and after an answer that took
+  over a second ten times as long, four minutes at most. The call is a
+  request of its own, and a poll waits for it 2 s at most, with the
+  last answer meanwhile: a slow answer holds up neither the page's
+  first paint nor a poll, no second call is made beside one that is
+  out, and a late answer is shown as it comes in (#205). Where the
+  first answer says the call is not there it is not asked again on
+  that page; an object that goes away later is asked for once a minute.
+  A call that fails otherwise is asked again with the next slow poll;
+  the last answer stands while it is under a minute old. The tile
+  exists from the page's first question, so from its first paint: until
+  an answer is in it says "Reading the port maps…" (#205: it used to
+  come with the first answer, and a plugin that answered after the 2 s
+  left the page without it for seconds to minutes, again on every
+  reload). A first answer that cannot be read, a failed call, or the
+  plugin's own error in place of the maps says "Can't tell right now",
+  never "no maps". The tile then stays for the session, and goes again
+  only where the first answer says the call is not there. Its layout
+  is the WireGuard tile's: the same stored layouts,
+  one that does not mention it gets it where the default has it (after
+  the WireGuard tile, two columns wide on a wide screen), and one
+  arranged without it keeps its stored entry.
 - **Ports tile**: on a device with two Ethernet ports or more, a tile
   with a cell for each: its name, its link (a dot in the status colours,
   grey without a link and never a warning, and the negotiated speed,
@@ -602,9 +926,20 @@ text around it so it looks the same size.
   is what comes from the internet, as the line shows it. Error, drop and
   collision counters since boot show only where they are not zero, a
   line each in the cell and the same words in its tooltip, which also
-  gives the duplex and what the port itself received and sent. A port
-  with hosts opens the Clients tile's wired list on them, as its node on
-  the path does. An access point with one port has no tile: that port
+  gives the duplex and what the port itself received and sent. A port's
+  cell opens its details: the same in full, the wired hosts learned on
+  it (each opens its own details; one control shows them in the Clients
+  tile's wired list, as the port's node on the path does) and its name.
+  A swconfig chip's port lists the hosts of the device of every VLAN it
+  is the one port of (a control for each device with hosts) and has no
+  name; that device has, in the details a host on it leads to. Where
+  `luci.vantage wired` reports a crowded forwarding table, a bridge
+  port's details say so instead of that no device was heard. Where the
+  layout hides the Clients tile, the rest of a port's hosts open in the
+  details. A poll's rebuild keeps the keyboard on the same host's row
+  (by its MAC), and Escape ends a name form from any of its controls.
+  An access
+  point with one port has no tile: that port
   is on the path already, as the uplink's.
   The ports are read from `network.device status`, which the poll has
   anyway; the one call added is for a DSA switch's own counters (below).
@@ -630,7 +965,7 @@ text around it so it looks the same size.
   errors; the hosts and the line of a switch VLAN are one port's only
   where the VLAN has one port, or one with a link (a port tagged in
   several such VLANs is each one's: a line on any is marked on it, and
-  its hosts are those of the first). Limits of what the
+  its hosts are those of each one's device). Limits of what the
   dashboard can read: netifd lists the devices the configuration uses,
   so a port no interface or bridge names is missing; the roles
   `/etc/board.json` gives a device's own ports ("lan", "wan") are not
@@ -668,7 +1003,12 @@ text around it so it looks the same size.
   for the page, so a device without such a switch starts no process for
   it every poll. Only the first: once it has answered, a later answer of
   any kind (rpcd's objects are gone for a moment while it reloads, at
-  every package install) is that poll's alone. Nothing is shown about traffic the counters miss.
+  every package install) is that poll's alone. For a swconfig switch
+  (#166), six answers running that bring no counter of any port, on a
+  page that has had none, end the asking too: a switch whose reads fail
+  every time, whatever the plugin makes of the reason, starts a program
+  for half a minute and no longer. A page that has had a counter once
+  asks for good, and a DSA switch's answers are not counted. Nothing is shown about traffic the counters miss.
 - **Throughput chart**: one row per line, then each radio, each
   with its own scale. Under "Customize", the viewer picks how download and
   upload share a row: overlaid on one scale (the default), overlaid on a
@@ -679,6 +1019,25 @@ text around it so it looks the same size.
   without samples (page hidden, failed polls) is hatched as "no data".
   The pick is saved with the layout and validated on read; the tile's
   size and place don't change with it.
+- **Path cards say what they are**: a Wi-Fi network's card (this
+  device's or a paired access point's) carries a muted Wi-Fi icon in its
+  top right corner, and the Wired node and an access point's wired hosts'
+  node a muted port icon, never in the accent colour, so what a card is
+  can be told without a label; the title stops short of it. The Wired
+  node is titled "Wired", its count and rate under it, as the compact
+  line names it too; the compact lines carry no corner icon. A radio, a
+  port, an access point's own card, this device and the Internet keep
+  what names them (their icon, title or label). A port the user named
+  goes by that name, and where its hosts share it the port itself leads
+  its data line (`lan1 · 2 devices`), so the device is not only in its
+  tooltip (the compact line keeps its count alone); with one host there
+  it keeps that host's link speed.
+  With access points paired, the gateway's state where it is its title
+  ("No default route") wraps on a narrow card, never cut.
+- **Path rates, both ways**: every card of the full path that has a
+  rate shows it ↓ and ↑ (a radio and the Wired node too, as a port and
+  an access point do), "idle" when nothing moves and a dash before the
+  first counters.
 - **Network path, compact** (#157): under "Customize", beside the chart
   style, "Network path" picks Full (the default: the path's cards as
   they are) or "Compact, one line each", saved as the chart style
@@ -687,7 +1046,8 @@ text around it so it looks the same size.
   node, a network of a device without Wi-Fi (its address), a paired
   access point (its pairing name, and why while it is not reporting),
   and under them each Wi-Fi network (its lock where the security is
-  open or weak), each port and each access point's networks and Wired
+  open or weak), each port (also a network's own, with its rate as its
+  own line has it) and each access point's networks and Wired
   node. A line shows its name, how many it has (a port with one host:
   that host's link speed; an access point: its stations and wired hosts
   in one count) and its rate, ↓ what went towards its devices and ↑
@@ -695,7 +1055,10 @@ text around it so it looks the same size.
   Wired node: what its rows would have added up to, idle with none
   there). A red dot before the count marks a client of that network
   whose signal is weak, as the Signal check counts it (below −75 dBm,
-  not one set quiet), its name and signal in the dot's tooltip; an off
+  not one set quiet), its name and signal in the dot's tooltip (the
+  full path says it in words instead, "1 weak" beside a network's
+  count, this device's networks and an access point's alike, so colour
+  is not all there is); an off
   radio or an access point not reporting is dimmed and dashed, an idle
   network flat, as their cards are; the wires carry traffic as before. A
   line is the card's control, with its click and tooltip, named for a
@@ -704,8 +1067,8 @@ text around it so it looks the same size.
   tooltip says names it already (an access point that is not reporting:
   its name, then why). Left out: the client rows and "+n more", a dot
   per client, a radio's generation, a network's protocol, an access
-  point's address and uptime (in its tooltip, with its stations and
-  wired hosts counted apart). The lines are stacked at every width, a
+  point's address, port and uptime (in its tooltip, with its stations
+  and wired hosts counted apart). The lines are stacked at every width, a
   radio, the Wired node or an access point above what it leads to, and
   share their columns (subgrid), each as wide as its widest text; a line
   without a count (a radio, a network, an access point not reporting)
@@ -810,9 +1173,10 @@ text around it so it looks the same size.
   apply if traffic reaches them as configured), except for a rule whose
   set it cannot find.
 - **Controls** (buttons, filter, chips, sort headers, icon buttons) take
-  the theme's control height through `--v-ctl-h` (36 px, 44 px on
-  touch) and the theme's control radius (`--v-r`); under another theme
-  the app falls back to the same 36/44 px by pointer type. Text sizes come
+  the theme's control height through `--v-ctl-h` (2.25rem, 36 px at
+  the default; 44 px at least on touch) and the theme's control radius
+  (`--v-r`); under another theme
+  the app falls back to the same by pointer type. Text sizes come
   from the theme's type scale (`--v-fs-*`). The layout itself stays the
   app's own: container queries on its own width, one column below
   700 px. On a 721–803 px screen the dashboard is therefore still one
@@ -838,7 +1202,12 @@ text around it so it looks the same size.
   `iwinfo info` (15-22 ms an interface on the NWA50BE) is asked again
   after 30 s, or at the next poll when the interface's state moves (its
   radio up, down, pending or reconfigured; its channel, frequency, BSSID
-  or SSID in hostapd's status); the noise floor comes every poll from
+  or SSID in hostapd's status). hostapd's `get_clients`, which gives
+  what each station said when it joined (capabilities, WPS name, MFP,
+  WMM), is asked again when the last poll's station lists show an
+  interface's stations, or its VLANs', changed, or after 30 s, so a new
+  station's capabilities show one poll after the station. A transient
+  failure is retried at the next slow poll. The noise floor comes every poll from
   `luci.vantage survey` (1.5-2.5 ms a radio), its entry for the radio's
   channel (0 for none), falling back to `iwinfo info`'s (both model
   builds, the poll's and a rebuild's, take their input from one
@@ -859,6 +1228,53 @@ text around it so it looks the same size.
   axis is round in the unit
   its labels show (`series.chartGeom`'s unit, 8 for bytes: 200 kB/s
   where 1.5 Mbit/s would read 188).
+- **Client rates** (#178), under the theme's Appearance with the
+  dashboard, every 5 s by default: the full poll rates every client, as
+  above. Picked "Every 2 s", a lane of its own, registered beside the
+  2 s lane, rates every 2 s the clients whose counters are cheap to read
+  and count what passes as it passes: this router's Wi-Fi stations, by
+  `iwinfo assoclist` of the interface the poll lists each on (inside
+  rpcd, about 1.2 ms an interface on a four-core access point; only
+  interfaces with such a station), and the wired hosts alone on a port
+  the kernel counts, by that port's `network.device status` (netifd); 16
+  calls a time at most, interfaces first. Each rate is of two of the
+  lane's own readings by the browser's clock, as the 2 s lane's, never
+  one of the poll's and one of the lane's, and of one interface and one
+  source of counters (iwinfo's): a station that went to another
+  interface of this router (a new association) starts over there, and a
+  lane back after a pause or a wait starts over. A station whose bytes
+  the driver gives the poll (Qualcomm's qcawificfg80211, whose stations
+  iwinfo gives 0 bytes: `luci.vantage stations`) is the poll's alone,
+  and so is every station of its interface for the rest of the page, so
+  that a poll whose call for them failed (iwinfo's 0 then) does not hand
+  them to the lane; the lane does not call that method. While it answers
+  (within three of its periods) the Clients list, Top talkers and a
+  client's details show its rates, each where the poll lists the
+  station as the lane read it (that interface, iwinfo's counters),
+  painted at each of its answers; what the poll keeps takes the poll's
+  own: each station's history, and a network's and a radio's traffic
+  (their VLAN stations'). A host sharing a port, rated by the traffic
+  add-on (section "Per-device traffic"): its plugin follows the pick
+  saved for every browser and reads every 2 s, or ten times as long as a
+  read takes where that is longer; where its last answer says it reads
+  faster than the 5 s poll asks (its `every`), the lane asks it too, at
+  each step, and its answer, never waited for, is taken in and painted
+  when it comes. Its rates are of its own reads, by their times: a
+  plugin slower than 2 s shows its pace, and its details say how often
+  it reads. Not faster, and shown as before: a port a switch chip counts
+  (none at all on a page that has had a chip's counters:
+  `luci.vantage.ports` starts `ethtool` or `swconfig` at every call,
+  under the kernel's rtnl lock), a line's port, and a paired access
+  point's clients (the collector reads each one every 10 s at most).
+  Nothing is asked in a hidden tab, under Low-power router
+  (which wins over the pick), nor, after an answer that took over
+  500 ms, until ten times as long has passed (4 minutes at most);
+  meanwhile the full poll's rates are shown. Not 1 s: a rate takes two
+  readings at least a second apart (`model.counterRate`), a reply's
+  arrival moves its reading by tens of milliseconds, a tenth of a 1 s
+  step, and the station reads would be six times today's, with a
+  request every second. Under another theme nothing picks it: 5 s. Saved
+  like the other picks; the login page has no use for it.
 - **Low-power router** (#101), under the theme's Appearance with the
   dashboard, off by default: the live numbers as always (the 2 s lane and
   the 5 s poll); Wi-Fi state, the radios' `iwinfo`, client capabilities,
@@ -878,21 +1294,28 @@ text around it so it looks the same size.
   Appearance and off by default, lets it all go on, for a dashboard kept
   in view beside other work; the login page's particles follow it too. A
   hidden tab, reduced motion and Low-power router stop motion as before.
-  Saved like the other picks.
+  The flow dots also stand still while the network path is scrolled out
+  of view, and go on from where they stood when it is seen again: the
+  browser stops drawing a dot out of sight, but keeps ticking it on the
+  page's thread. Saved like the other picks.
   A poll updates only what changed and lays nothing out unless a tile
   changes size. Idle animations (the status circle's ring, the Live beat,
   the flow on busy wires)
   use transform and opacity only, so the compositor runs them; with
   reduced motion they stop and busy wires show a static dotted line. The
-  ring, the Live beat and the backdrop move on one clock of the
-  dashboard's, 20 frames a second (the backdrop's own rate, up to 30,
-  while it draws), and the theme's refresh dot on its own 15 a second
-  (the dashboard's frames while it runs): left to the compositor, a
-  five-second pulse would have the browser draw sixty frames a second.
+  ring, the Live beat and the flow dots are native animations with
+  stepped timing (CSS `steps()`, one step about every 50 ms, 20 a second):
+  left smooth, a five-second pulse would have the browser draw sixty
+  frames a second, and moved from a script, each step would cost the
+  page's thread a style recalculation. The ring and the beat fade in
+  those steps instead of easing out. The backdrop moves on the
+  dashboard's clock (its own rate, up to 30 a second, while it draws),
+  and the theme's refresh dot on its own 15 a second (the dashboard's
+  frames while it runs).
 - ACL: three groups for the app, and the theme's own, below. `luci-app-vantage` (read): `system info/board`,
   `network.interface dump`, `network.device status`, `iwinfo
   info/assoclist`, `hostapd.* get_status/get_clients`, `luci-rpc
-  getHostHints`, `luci.vantage wireless/thermal/wired/routes/survey`,
+  getHostHints`, `luci.vantage wireless/thermal/wired/routes/survey/stations`,
   `luci.vantage.ports counters` (it starts `ethtool`, below), `umdns hosts`, `file read` of
   `/proc/stat`, `uci get` for `vantage`, and LuCI's own `luci
   getSwconfigPortState` (the link state of a swconfig switch's ports: LuCI
@@ -902,8 +1325,8 @@ text around it so it looks the same size.
   `luci-app-vantage-rdns` (read, optional): `network.rrdns lookup`, kept
   apart because its caller chooses the DNS server and port; the view
   checks the grant and skips reverse DNS without it.
-  `luci-app-vantage-names` (write): `luci.vantage set_alias` and
-  `set_quiet` only; no group of the app grants uci writes. `luci-theme-vantage` (write): uci
+  `luci-app-vantage-names` (write): `luci.vantage set_alias`, `set_port`
+  and `set_quiet` only; no group of the app grants uci writes. `luci-theme-vantage` (write): uci
   `set`, `commit` and `revert` on `/etc/config/vantage_theme`. The firewall overview's menu entry depends on
   LuCI's `luci-app-firewall` group, whose holder already reads and
   changes `firewall`; it reads that config with `uci get` (and the
@@ -912,7 +1335,10 @@ text around it so it looks the same size.
   nothing for it. Likewise the WireGuard tile's `luci.wireguard
   getWgInstances`: LuCI's `luci-proto-wireguard` group grants it, the
   app's groups do not, and the view declares that one method of the
-  object, without parameters.
+  object, without parameters; and the UPnP tile's `luci.upnp
+  get_status`, which LuCI's `luci-app-upnp` group grants, made only
+  where LuCI's menu lets the login open that package's page (its
+  `delete_rule` is declared nowhere).
 - rpcd ucode plugin `luci.vantage` (`/usr/share/rpcd/ucode/luci.vantage`):
   `wireless` returns `network.wireless status` reduced to the fields the
   view reads (no `key`, `sae_password`, RADIUS or 802.11r secrets, no EAP
@@ -922,7 +1348,18 @@ text around it so it looks the same size.
   it reads the same fields from config `wireless` instead: enabled
   interfaces that name their `ifname`, no run state and no `txpower`;
   the view then takes the radio as up when iwinfo answers for one of its
-  interfaces, and trusts a configured EHT mode over iwinfo's.
+  interfaces, and trusts a configured EHT mode over iwinfo's. Where
+  `iwinfo info` reports `NOHT` (or no standard, as on 802.11be MLO links
+  where iwinfo lacks `NL80211_ATTR_MLO_LINKS`), a configured
+  HT/VHT/HE/EHT mode wins over it, and an out-of-band `iwinfo` frequency
+  falls back to hostapd's in-band frequency or the channel's frequency;
+  a radio whose width is still unknown shows its channel alone (`Ch 60`)
+  instead of a made-up `20 MHz` (#250). The spectrum display uses the
+  driver's `center_chan1` when valid and otherwise resolves the standard
+  IEEE 802.11 bonded block from the band, primary channel and width
+  (omitting the spectrum bar altogether when the channel or width cannot
+  be placed).
+  Paired reports omit an inconsistent 6 GHz frequency.
   `wired` returns the hosts the Linux bridges have learned on their ports
   (MAC, port, bridge, VLAN, seconds since last heard), from one
   read-only netlink dump of the forwarding database (`ucode-mod-rtnl`,
@@ -937,13 +1374,82 @@ text around it so it looks the same size.
   dump on a MediaTek MT7981 router, #101), so it is taken again only
   when brforward, read every call (MAC, port, time since heard), shows
   a host arrive, leave or change port, or after 30 s; in between the
-  last dump's hosts with brforward's times. It dumps every call, as
-  before, when the bridges hold more than 512 entries between them (they
-  are then only counted, so a host making up addresses cannot make every
-  call parse thousands) or one MAC sits on two ports of a bridge (each
-  row's time since heard is the dump's own). brforward's byte order is
+  last dump's hosts with brforward's times. When the bridges hold more
+  than 512 entries between them they are only counted, so a host making
+  up addresses cannot make every call parse thousands; nothing then tells
+  whether the hosts moved, and the last dump's hosts, with its times,
+  stand for 30 s as well, so that addresses made up past 512 cannot make
+  every call of every open dashboard dump the table in rpcd either (below
+  512, a new address is a moved host and dumps, as any arrival does).
+  Under 512 entries it dumps every call when one MAC sits on two ports of
+  a bridge (each row's time since heard is the dump's own). brforward's byte order is
   the host's, learned from the first dump. The bridge forgets a host
-  after about five minutes without traffic.
+  after about five minutes without traffic. A network without a bridge
+  (`lan` set on `eth0` itself, #178) has no forwarding database: for
+  those `wired` also returns `neighbours`, the hosts in the kernel's
+  neighbour tables (ARP and IPv6 neighbour discovery; one more read-only
+  dump a family, RTM_GETNEIGH for AF_INET and AF_INET6) on a device that
+  is no bridge, no interface cfg80211 drives and no VLAN on either by
+  its name (`br-lan.20`): MAC, device and seconds since the kernel last
+  had the host confirmed, each MAC once a device, and only while that is
+  under 300 s (a bridge forgets a host after as long; the kernel keeps a
+  silent neighbour for hours). Confirmed is the kernel's own word: a
+  reply to its lookup, which it sends about once a minute to a neighbour
+  it is sending to, or progress on a connection of this device's own
+  with the host; an entry that a host's own lookup made starts out twice
+  the base reachable time old (a minute, by default) without any reply.
+  It is not the host's last frame, as a bridge's time is: a host
+  that only sends through this device and gets nothing back leaves the
+  list while it sends, as does one whose traffic all bypasses the kernel
+  (hardware flow offloading) unless it also talks to this device itself
+  (DNS, DHCP); one that only talks to others on its network is never
+  listed; one that left stays for up to five minutes. No addresses (the
+  host hints have them), no entry that was not learned (failed,
+  incomplete, a device without ARP, and permanent: a host with a static
+  ARP binding is never listed, the kernel does not check those), no
+  group address; at
+  most 128 a device and 512 in all, in the dump's order (IPv4 first),
+  and no member at all where there are none. A WAN on an adapter of its
+  own is such a device too, so its gateway is among them: which of them
+  are this device's hosts is the dashboard's to tell. Both dumps are
+  read whole: what the hosts of a network can make the kernel hold is
+  capped (`gc_thresh3`, 1,024 a family unless raised), the permanent
+  and externally learned entries an administrator or a daemon adds are
+  not. The dashboard lists one
+  as a wired host on its device, with the network on that device (the
+  first that qualifies, where it carries two), only where the device
+  carries a network of this device's own: one that is up with a fixed
+  address (`static`), on a device that no line to the internet leaves by
+  (nor a default route of the kernel's main table), that carries no
+  interface, up or down, of another protocol than `static` or `none` (a
+  DHCPv6 client beside the static network counts) nor one with a default
+  route in any table that netifd names, set or switched off, and that is
+  no bridge, no Wi-Fi interface and no VLAN on one, however many devices
+  lie between. What answers anywhere else is upstream or not this
+  device's to list: a WAN (also one that is down, or routed by policy),
+  a modem's own network on the WAN's port, the LAN a device has its
+  address from. Two cases it cannot tell and lists: the port of a static
+  WAN taken down by hand (netifd names no route of an interface that is
+  down), and one beside a default route that a daemon put in a table of
+  its own.
+  A host that any bridge has heard stays that bridge's, a station a
+  station, and a paired access point takes one by the rule for any wired
+  host. One alone among them on its device has the device's link and
+  traffic as its own, as one alone on a bridge's port, though the
+  neighbour table does not say who else is on the wire; but no traffic
+  of its own, and no place among Top talkers, where the adapter carries
+  other devices (the WAN's VLAN on `eth0`): the kernel counts theirs on
+  it too. While the neighbours of one of these devices are at a cap (or
+  512 in all, where there is such a device), nobody is said to be
+  offline; and only hosts on the devices the poll before took for its
+  own, not what answers upstream, have the dashboard ask for a switch's
+  link state or a fresh name. Its switch map says of each
+  port how many of the switch's VLANs the port is in (`vlans`; the VLANs
+  that reach no CPU port counted too, and left out unless every
+  `switch_vlan` section and role was read and counted: one of a switch
+  named another way, without a VLAN or ports, or past a cap is not, and
+  swconfig may still apply it): a port in one VLAN carries that VLAN
+  alone, which the uplink's rate by its switch port needs (#166).
   `routes` returns the default route the kernel takes to the internet,
   for IPv4 and IPv6 (family, device and metric; no gateways): one
   read-only lookup a family (RTM_GETROUTE with RTM_F_FIB_MATCH, as `ip
@@ -984,15 +1490,68 @@ text around it so it looks the same size.
   NL80211 survey dump (`ucode-mod-nl80211`, NL80211_CMD_GET_SURVEY), and
   only for an interface that cfg80211 drives (`/sys/class/net/<if>/phy80211`);
   any other device gets no channels without the kernel being asked.
+  `stations({device, macs})` returns the byte and packet counters of
+  the stations `macs` names on one interface of a Qualcomm
+  `qcawificfg80211` radio (QSDK firmware such as QWRT): `{ mac: {
+  rx_bytes, tx_bytes, rx_packets, tx_packets } }`, integers only, rx
+  what the interface received from the station. That driver answers no
+  NL80211 station dump, which iwinfo's `assoclist` reads, so there every
+  station has 0 bytes; it answers NL80211_CMD_GET_STATION for one
+  station, which the plugin sends once for each unicast MAC, at most
+  128, never as a dump. Only for an interface that cfg80211 drives and
+  that the wireless config gives a `qcawificfg80211` radio (as the
+  config fallback names its interfaces), and not where Qualcomm's Wi-Fi
+  DS carries its frames past the host (`ppe_vp` 3 on the interface,
+  unless the `qcawifi` section turns `ppe_ds_enable` off): the driver
+  then counts a station's bytes only for the few frames that reach the
+  host, a number that would read as real; any other device, and such an
+  interface, gets no stations without the kernel being asked. The MACs come from the view's
+  own `assoclist`: iwinfo is served by rpcd itself, which the plugin
+  cannot wait on. The view asks only for an interface of a radio read
+  from the config whose stations all read 0 bytes, and uses the counters
+  in iwinfo's place (the access points add-on's report asks the same on
+  an access point, as root on the local ubus socket). A station the driver answers for without both
+  byte counters has no byte sample that poll: no rate, no byte totals,
+  never iwinfo's 0; its interface stays the poll's. That driver's byte
+  counters are 32 bits wide: one
+  that goes back (a wrap at 4 GiB, a station that joined again) gives
+  that station no rate for that poll, never a negative one.
   `set_alias({mac, name, icon})`
   re-applies the view's rules on the device (unicast MAC, name of at most
   48 code points without control, bidi or invisible characters, refused
   over 1152 bytes before it is decoded, icon from
   the fixed list), keeps one section per MAC, refuses a new name past 512,
-  and writes and commits config `vantage` only. `set_quiet({mac, quiet})`
+  and writes and commits config `vantage` only. `set_port({device, name,
+  icon})` (#196) does the same for a port by its device's name (a name
+  of the kernel's form, 1 to 15 characters, never looked up), its icon
+  one of that list or `ap`: one `port` section a device, a new one
+  refused past 64, through the same code. `set_quiet({mac, quiet})`
   (#110) keeps one `quiet` section per unicast MAC while `quiet` is true
   and none when false, refuses a new one past 512, and likewise writes
-  and commits config `vantage` only. The plugin's regular expressions
+  and commits config `vantage` only. The three load that config by its
+  path (`/etc/config/vantage`), for which libuci keeps no staged
+  changes: a call reads what is committed and neither commits nor drops
+  what someone staged with `uci set` (before 1.3.3 a name committed it,
+  and a name that could not be written dropped it); a call that fails
+  leaves nothing staged, so none reverts. A change is written by
+  libuci's commit, a new file renamed over the old one: a reader has the
+  old names or the new, and libuci does not check that the new file was
+  written in full, as for any `uci commit`. A name saved as it is stored
+  writes nothing. libuci does not read a config loaded by path again
+  under its lock, so the plugin reads the file's text before the names
+  and again right before the commit and starts over from a fresh read
+  where the two differ, three times, then `failed`; a commit that lands
+  between that second read and the write is still written over. A new
+  section is named after its key (`client_<MAC without colons>`,
+  `quiet_…`, `port_<device>` with `_` and two hex digits for each of
+  `.`, `-` and `_`), a name no other station or port gets, so what
+  someone staged for a removed section never lands on another device's;
+  sections of before keep their names, and where a section that is not
+  the key's holds that name the call is refused (`failed`). While a
+  runtime override `/var/run/uci/vantage` exists, which a read by name
+  returns in the file's place, the three refuse (`failed`). Seen on
+  24.10 under rpcd and with libuci 2025.12 in the tests. The plugin's
+  regular expressions
   are module constants: ucode compiles a literal each time it is
   reached, and a counted repeat costs milliseconds on a router.
   It imports rtnl and nl80211 before uci, ubus and fs, the modules
@@ -1022,21 +1581,54 @@ text around it so it looks the same size.
   lists the device's DSA ports,
   the entries of `/sys/class/net` whose `uevent` says `DEVTYPE=dsa`, by
   a name of letters, digits, `_` and `-` (not first, 15 at most), 32 at
-  most in name order; where there is none, or no `/usr/sbin/ethtool`
-  (not a dependency), it starts nothing and says so (`state` `none`,
-  `no-ethtool`). Otherwise it runs `ethtool -S <port>` for each, none
-  after its first second (`time`), reads 32 KiB of each run at most,
+  most in name order; where there is none it looks for a swconfig
+  switch (next), and without one of those either, or with DSA ports and
+  no `/usr/sbin/ethtool` (not a dependency), it starts nothing and says
+  so (`state` `none`, `no-ethtool`). On a device without a DSA port
+  (#166) it reads the WAN ports of the switches `/etc/board.json` names
+  (a name by the same rule; the ports of the role `wan`, never a CPU
+  port, by a number from 0 to 63; 32 in all, and one on nearly every
+  router: one program a call, since the dashboard rates nothing by a
+  LAN port there), each with `/sbin/swconfig dev <switch> port <number>
+  get mib` where that program is there, under the same lock, budget and
+  output cap, and answers them under `switches` by the switch's name
+  and the port's number. The kernel hands these counters out over its
+  "switch" netlink family, which ucode has no module for and swconfig
+  speaks (the Realtek drivers' debugfs file is not built into OpenWrt's
+  kernels): hence a program, as for LuCI's own switch page. The board
+  file reaches `json()` only read whole and an object by its ends: the
+  plugin catches nothing, and one that is corrupt within fails the call
+  (the page keeps the kernel's counters). A read swconfig ends with
+  status 246 and without output is `unknown`: the driver's own "not
+  supported" (256 less libnl's code for it), at every call (ar8216.c
+  reads its counters only with a poll interval set, by the board's
+  device tree or `ar8xxx_mib_poll_interval` in the switch's uci
+  section), so the page asks no more and starts nothing further. Any
+  other failure (no answer from the chip in time, no such switch, a
+  driver without a `mib` attribute), and a byte counter the Realtek
+  drivers print `error` for, is `failed`: that call's, and asked again
+  (six such answers running end the asking, above). A port's counters are the pair of
+  names its driver prints (`RxGoodByte`/`TxByte` ar8xxx,
+  `RxOctets`/`TxOctets` b53, `IfInOctets`/`IfOutOctets` and
+  `ifInOctets`/`ifOutOctets` the Realtek drivers), and ar8xxx's "No MIB
+  data" is 0. Otherwise it runs `ethtool -S <port>` for each, none
+  after its first second (`time`), and none for a port whose `carrier`
+  reads 0 (`no-link`: no cable or no link, so the chip's counters for it
+  have not moved; one whose carrier cannot be read, a port set down, is
+  read as before), reads 32 KiB of each run at most,
   gives each port the time its `ethtool` started (`at`, ms on the
   device's monotonic clock), and keeps a run only when it exits 0 and starts with `NIC
   statistics:`; ucode reads a program's output only through `popen`,
   which hands the line to `/bin/sh`, so the name rule keeps the line to
   three plain words. A port's counters are the first pair of a fixed
   table of switch drivers' names found once each (`RxBytes`/`TxBytes`
-  of mt7530, `RxGoodByte`/`TxByte` of qca8k, `in_good_octets`/
+  of mt7530, `RxGoodByte`/`TxByte` of qca8k, `rx_good_bytes`/`tx_bytes`
+  of Qualcomm PPE / IPQ60xx, `in_good_octets`/
   `out_octets` of mv88e6xxx, `RxOctets`/`TxOctets` of b53 and bcm_sf2,
   `RxGoodBytes`/`TxGoodBytes` of lantiq_gswip, `IfInOctets`/`IfOutOctets`
-  of rtl8366rb), never the four of the CPU's path the DSA core puts
-  first (`rx_bytes`, ...); none of them is `unknown`, a run that failed
+  of rtl8366rb), after skipping the four software lines Linux's DSA core
+  puts first (`tx_packets`, `tx_bytes`, `rx_packets`, `rx_bytes`); none
+  of them is `unknown`, a run that failed
   `failed`. `test_acl_policy.js` pins the program, its path, its option,
   the name rule and the caps.
 
@@ -1054,8 +1646,9 @@ the contract. For provider authors: [`docs/TILES.md`](TILES.md).
 - **Contract.** A provider is a ubus object `vantage.tile.<id>` (`<id>`
   1 to 7 letters a-z) with one method, `status`, which takes no
   arguments, changes nothing and answers `{ v: 1, title, icon?, state?,
-  note?, every?, page?, items: [ { label, value | text, unit?, rate?,
-  max?, level?, trend? } ] }`; its package ships an rpcd ACL group,
+  note?, every?, page?, items: [ { label, value | text | rows, unit?,
+  rate?, max?, level?, trend?, total? } ] }`; its package ships an rpcd
+  ACL group,
   `vantage-tile-<id>`, granting that call to read and nothing else. The
   view's `model.tile` reads an answer field by field and keeps nothing
   else: `v` must be 1 and `title` 1-32 characters, else the answer is
@@ -1068,9 +1661,17 @@ the contract. For provider authors: [`docs/TILES.md`](TILES.md).
   written out by `unit` (`''`, `%`, `ms`, `s`, `dBm`, `dB`, `MHz`, `B`,
   `bit/s`, else the item is left out) in the dashboard's own formats;
   `rate` only on a counter of `''` or `B` that is not negative; `max`
-  above 0 and not with `rate`; `trend` values only. At most 8 items of
-  the first 32; unknown keys are ignored, an item not of the form is
-  left out alone. Text goes through `fmt.safeText` (control and
+  above 0 and not with `rate`; `trend` values only. `rows` (#188),
+  instead of a value or a text: a list, two a tile (a third is left
+  out; one before 1.3.1, #194), of rows of 1-3 texts of up to 48 characters, the first 8 rows
+  whose first text shows of the first 32 looked at (texts with nothing
+  to see dropped; a list without a row left out, as is one with `rate`
+  or rows that are not a list); `total`, a whole number from the rows
+  sent up to 10^6, how many there are where it sends fewer, else the
+  rows of the form and every entry past the 32nd: "+n more" is that
+  less the rows shown. At most 8 items of the first 32, a list among
+  them; unknown keys are ignored, an item not of the form is left out
+  alone. Text goes through `fmt.safeText` (control and
   bidirectional characters and a list of zero-width ones replaced, not
   every character that shows nothing: U+200C, U+200D, U+FE0E, U+FE0F and
   U+E0100-E01EF stay; cut with an ellipsis), and a text with nothing to
@@ -1125,17 +1726,20 @@ the contract. For provider authors: [`docs/TILES.md`](TILES.md).
   the checked steps), the note, and the items in a grid: a label over
   its value, a counter as its rate between two answers, a meter for
   `max`, the page's own five minutes of a `trend` value as a bare line
-  from its lowest to its highest value (90 points at most an item). Title, note and labels are looked up in
+  from its lowest to its highest value (90 points at most an item); a
+  list across the grid's width, as a `ul` of rows, each row's first
+  text over the others, side by side where the tile is wide, its texts
+  wrapping anywhere rather than cut, and "+n more". Title, note and labels are looked up in
   LuCI's catalogues (`_()`), so a provider's own catalogue translates
   them (fixed words: LuCI matches a text by a 32-bit hash of it, and a
   label keys its item's rate and line); a `text` value is shown as it
-  came. An answer that cannot be
+  came, as are a list's rows. An answer that cannot be
   read keeps the tile's last title, icon and link. The page keeps
   `model.tile`'s reading of the last answer, never the answer itself.
 - **Layouts.** A provider tile is `x<id>` in a layout (`xdns`), which
   fits the theme's stored form (`[a-z]{1,8}`); no tile of the
-  dashboard's own starts with `x`. At most three, so that nine of the
-  dashboard's own and three stay within the twelve entries the theme
+  dashboard's own starts with `x`. At most three, so that ten of the
+  dashboard's own and three stay within the thirteen entries the theme
   keeps. Like the WireGuard tile they make no layouts of their own: a
   stored layout that does not mention one gets it where the default has
   it (one column wide at the end of the right-hand column), and a
@@ -1178,9 +1782,27 @@ the contract. For provider authors: [`docs/TILES.md`](TILES.md).
 ### Other access points (`luci-app-vantage-aps`)
 
 An optional package shows the network's other OpenWrt access points on a
-router's dashboard: in the network path a branch each with a node per
-SSID and band and one for its wired hosts, the hosts at each node, and
-their clients in the Clients list with a filter per access point. Both
+router's dashboard: in the network path a card each with a node per
+SSID and band and one for its wired hosts stacked under it, the hosts at
+each node, and their clients in the Clients list with a filter per
+access point. The full path puts the cards side by side in a row of
+their own under this device's own branches (as many as fit at 22rem
+or more each, where there are fewer up to 42rem; more go on to a next
+row), so that the few access points take the width and their many
+clients the height; the cards hang from a line from this device (on an
+access point, from the gateway, but for one heard on a port of this
+device's own, below), and a later row's wires come down the row's
+left edge. On a phone they are stacked under this device and set in,
+and the compact path keeps them as lines among the branches. An access
+point's card has its pairing name, then its address and counts (or why
+it is not reporting) in one line, wrapped on a narrow card, never cut,
+then the port it is reached through, where that is known (below), and
+its rate; no label above the name (its icon says what it is), its
+uptime in its tooltip. Its networks have their signal dots, a dot a
+station up to eight, as this device's own have. One
+device has one accent: a port the user named as an access point's keeps
+its icon but not the access point's colours where a paired access point
+is heard on it. Both
 the router and each access point run Vantage with the add-on; the
 dashboard package itself stays read-only.
 
@@ -1310,7 +1932,16 @@ dashboard package itself stays read-only.
   own (#167, at most 64); its access-point interfaces
   (SSID, BSSID, frequency, channel); their stations (MAC, signal, link
   rates, byte counts, time connected; iwinfo, as the dashboard reads its
-  own), those on the interface of a network's VLAN under that network
+  own, and every station it lists: `authorized: false` leaves none out,
+  since MediaTek's and Qualcomm's vendor drivers say it of each, #214;
+  a MAC two of its interfaces list is listed once, on the one whose row
+  says `authorized: true` where only one does, else on the one it has
+  been connected to for the shorter time where both say how long, else
+  on the first; on an interface where iwinfo has no byte above 0 for any
+  station (Qualcomm's `qcawificfg80211`) the byte counts are the
+  driver's, asked of the access point's own `luci.vantage stations` for
+  at most 128 stations, and `null` for both where it gives none, never
+  iwinfo's 0), those on the interface of a network's VLAN under that network
   (#164: the one with the interface's BSSID); and the wired hosts behind its ports other than the ones towards
   its gateway or the router (none when those are not found) and the
   rest of such a port's wire, the device a VLAN is on and its other
@@ -1326,7 +1957,8 @@ dashboard package itself stays read-only.
   ports' speed and byte counts: the kernel's, and on a DSA switch its
   chip's own beside them (#156), as the access point's own
   `luci.vantage.ports` reads them; the report asks it, as it asks
-  `luci.vantage wired`, and runs nothing itself. Nothing from configuration, no keys; it
+  `luci.vantage wired` and `luci.vantage stations`, and runs nothing
+  itself. Nothing from configuration, no keys; it
   takes no input and changes nothing but its lock, and runs one at a
   time (an empty file, 0600, in `/var/run/vantage-report`, which it
   makes 0700 and takes only as root's alone, so many sessions of one key
@@ -1341,6 +1973,8 @@ dashboard package itself stays read-only.
   again (types, ranges, MAC form, UTF-8 without control characters; at
   most 16 SSIDs, 256 stations, 128 wired hosts and 32 ports an access
   point, 1024 stations in a reply) and turns byte counts into rates: a
+  station's only between two reports that both carry its counts (`null`
+  in either: no rate, never 0 bit/s); a
   port's from its chip's counters where both reports carry them, from
   the kernel's where neither does, and none across the two (an access
   point of an earlier version sends the kernel's only, and a router of
@@ -1378,10 +2012,27 @@ dashboard package itself stays read-only.
   point reports is the host's in the Clients list (Live, its sort) and
   in its details, said to be counted by the access point on its port;
   one that shares that port there stays without traffic of its own, as
-  on a shared port of this device. Top talkers does not rank it. An
-  access point plugged into another paired one is
-  drawn under it: its branch further in (three steps at most), its wire
-  from that one, the port in its tooltip. For that this device must
+  on a shared port of this device. Top talkers ranks it by that rate
+  (since 1.3.2), on a line's port too. A host that an access point's
+  stations and addresses leave alone on its port here (their access
+  point's own address on another VLAN of the wire) still has their
+  traffic in that port's counters: it is `mixed`, gets no rate from the
+  port, and says so as a shared port does; the rate its access point
+  counts for it stands. An
+  access point that is not under another says in its card which port of
+  this device it is heard on, by the user's name for that port where
+  there is one ("via Office switch · lan1"; on the compact path in its
+  tooltip). It says the wire, not what the access point is plugged into:
+  a switch or another device may be between. None for one not
+  reporting, one heard on no wired port (linked over Wi-Fi), one heard
+  through a port a line to the internet leaves by, or, while the
+  gateway's MAC is unknown, one on the uplink's bridge. An
+  access point plugged into another paired one comes right after it,
+  its wire from that one, the port in its tooltip: in the row beside it
+  (between their facing edges), or first in the next row (down that
+  one's left side and along above the row, a second such wire into one
+  row on a line of its own); stacked (a phone, the compact path) under
+  it and further in, three steps at most. For that this device must
   hear both MACs on one port of its own, and the other must list this
   one's among its wired hosts: a claim alone moves no access point of
   another port. Of several that list it (a chain), the nearest has it,
@@ -1484,6 +2135,76 @@ dashboard package itself stays read-only.
   so the report runs then too, asked for by name; the host key is pinned
   either way.
 
+### Tailscale tile (`luci-app-vantage-tailscale`)
+
+An optional package puts the router's Tailscale state on the dashboard
+as a provider tile (above), `vantage.tile.tailnet` (#188; #174 had a
+community package do the same). Read-only: no button, no setting, no
+page; the dashboard learns of it from the login's ACL and draws it as
+any provider's.
+
+- **Where the read runs.** A small service of its own
+  (`/usr/libexec/vantage/tailnet`, ucode under procd,
+  `/etc/init.d/vantage-tailnet`) publishes the object on ubus and
+  answers `status` from memory; rpcd only checks the caller's ACL. It
+  runs as root, procd's default, as OpenWrt's other services do: root
+  may publish the object without a rule of ubusd's, so the package
+  ships none (a rule for another account would let any process of that
+  account publish the object while the service is down, and LuCI hands
+  the object the viewer's session), and nothing of it signals ubusd (a
+  hangup makes ubusd read its rules again, from freed memory in OpenWrt
+  24.10 and 25.12). Over tailscaled's socket root could change
+  Tailscale: what keeps the service to a read is that its request is one
+  constant and nothing a caller sends reaches the socket (rpcd's session
+  is named in the method and never read). Each call is a viewer: for
+  60 s after the last one the service reads every 10 s (the tile's
+  `every`), on one timer armed again after each read and cancelled when
+  no one looks; a call that finds no reading younger than 15 s reads
+  first; with no viewer it reads nothing. It keeps the last tile, never
+  the status.
+- **The read.** One request on tailscaled's socket,
+  `/var/run/tailscale/tailscaled.sock`:
+  `GET /localapi/v0/status HTTP/1.0` with the Host tailscale's client
+  sends and no Origin or Referer (tailscaled refuses either), no body,
+  1.5 s at most for the connect, the send and the answer, 1 MiB at most.
+  Anything but a 200 with a JSON object is no reading: the tile says
+  which (not running, not allowed to read, no answer in time, too large,
+  not readable), never a number.
+- **What is passed on.** Of the status: `BackendState` (a state other
+  than Running is a note: logged out, waiting for approval, stopped,
+  starting, unknown), the count of `Health` (never its text), Self's
+  name, addresses, `PrimaryRoutes` (the subnet routes it serves; not the
+  advertised ones awaiting approval, which only the prefs hold),
+  `ExitNodeOption` (offered and approved) and `Relay` (its home DERP
+  region), `ExitNodeStatus` (the exit node in use, by its name, and
+  whether it is online), and each peer's name, addresses, `Online` and
+  `PrimaryRoutes` (#194: the subnets an online peer routes, each over
+  the peer's name, in a second list after the devices, eight sent and
+  every one counted in `total`, a peer's seventeenth and later too; what
+  the peer serves, whatever this router's accept-routes setting).
+  A peer with `ShareeNode` (a device of someone outside the tailnet this
+  router is shared to, which `tailscale status` hides) is left out
+  before anything is counted, named or listed.
+  A name is one DNS label (the first of the MagicDNS name, else a host
+  name that is one, else the device goes by its address), an address
+  and a prefix as ucode writes them, a region a short code: no text of
+  another device's choosing. Never `AuthURL`, a key, an endpoint
+  (`Addrs`, `CurAddr`), an owner or the tailnet's name. The list
+  (`rows`) is this router, then the peers online by name; `total` counts
+  all of them, so "+n more" is true past the eighth.
+- **Pinned** in `security-tests/test_acl_policy.js`: the group, no
+  ubusd rule, no user of its own, no signal to ubusd (rpcd's hangup on
+  removal alone), the service's one object and method, the one request,
+  the bounds, and every line that reads a field of the status.
+  `tests/tailscale.test.js` runs the module against a fake LocalAPI on a
+  unix socket (running with peers, logged out with a login link, stopped,
+  a reply of more than 1 MiB, one that never comes or drips, garbage, a
+  403, a socket it may not open) and the service under doubles of ubus
+  and uloop.
+- **Not verified here**, only on a device: the object there right
+  after an install without a reboot, and `ucode-mod-socket` on OpenWrt
+  24.10.
+
 ### Per-device traffic (`luci-app-vantage-traffic`, experimental)
 
 An optional package gives the dashboard a rate for wired hosts that
@@ -1545,7 +2266,8 @@ measured on few devices so far.
   hw, zeroed, dropped, hosts: [ { mac, rx, tx } ] }`. `at`: when the read
   began, ms on the router's monotonic clock, the same in every answer
   until the next read; `took`: how long it took; `every`: when the next
-  one is due. `acct` false: accounting is switched off (the sysctl, or
+  one is due, by the window it read by (below); `low`: that window was
+  Low-power router's. `acct` false: accounting is switched off (the sysctl, or
   no entry carries byte counts), nothing is counted and `hosts` is
   empty; the plugin never switches it on. null: there is no connection
   table. `partial`: false, or why the read stopped early (`time`,
@@ -1585,16 +2307,24 @@ measured on few devices so far.
   has rpcd let go of the plugin. A call already running then can make
   the directory again after the script deleted it: RAM, until the next
   reboot.
-- **Costs and bounds.** One read serves every caller: for 5 s, or 30 s
-  where the theme's Low-power router is on for every browser (a browser
-  that picked it for itself asks every 30 s, with its slow poll), less
-  500 ms so that a dashboard polling every 5 s gets a new read each
-  time; a call in between gets the last answer from `answer.json`. One
+- **Costs and bounds.** One read serves every caller: for 5 s, 2 s
+  where the theme's Client rates is every 2 s for every browser (#178),
+  or 30 s where its Low-power router is on for every browser, whatever
+  Client rates says (a browser that picked one for itself asks at its
+  own pace and gets the router's reads), less 500 ms, or a tenth of a
+  shorter window (200 ms at 2 s), so that a dashboard asking at the
+  window's pace gets a new read each time despite its jitter while
+  reads stay nine tenths of the window apart; a call in between gets the
+  last answer from `answer.json`. The plugin reads both options at each
+  read, through uci, and nothing else of the theme's. One
   read runs at a time (the lock): a call while one runs gets the last
   answer, never waits. Each read is timed, the state's load and save
   included: the next waits ten times as long as it took when that is
   longer (2 minutes at most), so reading takes about a tenth of one core at
-  most, and the answer says so (`took`, `every`, `slow`). The table is
+  most, and the answer says so (`took`, `every`, `slow`): at 2 s that is
+  any read over 200 ms (383 ms at 2,000 entries on the ARM access point
+  below: every 3.8 s), and the dashboard rates by the reads' own times,
+  so it shows that pace, never a rate over 2 s. The table is
   read for 2 s and 16,384 entries at most. At most 512 hosts
   (`dropped`: the rest) and 4,096 neighbour entries.
 - **Entries a read does not see.** A read may not see an entry that is
@@ -1605,15 +2335,23 @@ measured on few devices so far.
   whole again when a read sees it. So an entry a read did not see is
   kept: every one the read before saw, whatever its size and however
   long ago that was (no read runs while nobody looks), which covers a
-  single miss; past that read, one that carried 64 KiB or more, both
-  ways together, or any after a partial read (what it did not reach is
-  many entries, mostly still there), while it was seen less than 150 s
-  ago (longer than the 2-minute wait after a slow read); 16,384 at
-  most, those the read before saw first, so all of them. What remains:
-  a smaller entry missed by two whole reads running counts twice when a
-  read sees it again, by what it had carried: less than 64 KiB, so a
-  host's rate is too high for one step by about 100 kbit/s at most
-  (17 kbit/s at 30 s). A whole read misses about one entry for every
+  single miss; then any a read saw less than 9 s ago, by time, not by
+  how many reads missed it: two reads 5 s apart less their 500 ms, so
+  reads 5 s or 30 s apart never reach past the read before, and reads
+  2 s apart forget an entry no sooner than they do; past that, one that
+  carried 64 KiB or more, both ways together, or any after a partial
+  read (what it did not reach is many entries, mostly still there),
+  while it was seen less than 150 s ago (longer than the 2-minute wait
+  after a slow read); 16,384 at most, those the read before saw first,
+  so all of them. What remains: a smaller entry that neither the read
+  before nor any read of the last 9 s saw (two whole reads missing it
+  running at 5 s and 30 s, five at 2 s) counts twice when a read sees it
+  again, by what it had carried: less than 64 KiB, so a host's rate is
+  too high for one step by about 100 kbit/s at most (17 kbit/s at 30 s;
+  at 2 s, 262 kbit/s, but only after five misses running, where two make
+  it at 5 s). Forgotten after two reads at 2 s as at 5 s, it would have
+  weighed two and a half times as much in a step that much shorter, two
+  and a half times as often. A whole read misses about one entry for every
   two that end while it runs: with 80 connections ending a second,
   about one a read where a read takes 25 ms (a desktop, 2,000 entries),
   a dozen where it takes 0.3 s (an ARM access point); the same entry
@@ -1629,8 +2367,9 @@ measured on few devices so far.
   client reusing its source port to the same server and port after a
   connection of 64 KiB or more, seldom (clients pick ports at random).
   The price is a larger state where connections come and go: it holds
-  those that ended since the read before, and the large ones that
-  ended in the last 150 s, 16,384 at most.
+  those that ended since the read before (at 2 s, in the last 9 s: about
+  what 5 s reads hold), and the large ones that ended in the last 150 s,
+  16,384 at most.
 - **Measured** with `dev/traffic/bench.uc`, a read that finds every
   entry again (state loaded and checked, table counted, state saved): on
   a desktop's ucode 7 ms at 500 entries, 25 ms at 2,000, 94 ms at 8,000,
@@ -1676,11 +2415,22 @@ measured on few devices so far.
   sends when it loads, whether the login holds the package's group, and
   calls only then, with the slow part of each poll, in a request of its
   own that no poll waits for: its answer is the next poll's (one call at
-  a time). The last rates stand two slow polls without an answer (a
+  a time). Once the dashboard has a model, both polling paths skip traffic
+  reads while no shared host can use them. A returning host needs two
+  fresh samples. With Client rates every 2 s (section 4, Client rates) the
+  client lane asks too, at each of its steps, where the plugin's last
+  answer says it reads faster than the poll asks, and an answer is
+  taken in and painted when it comes (one left from before, by the lane
+  first, so they are taken in the order they came); the next poll then
+  has none to take. The details say how often the plugin reads ("read
+  every 2 s", or its slower pace). The last rates stand two slow polls without an answer (a
   failed call, or none made), then go, and so do they for a read given
   again for longer than twice its `every` (or twice the page's slow
   poll, where that is longer): the plugin reads no more; two new reads
-  give a rate again, not one over the gap. A call that says the plugin
+  give a rate again, not one over the gap. Both are judged by the times
+  before an answer is taken in, so that the first answer after a gap
+  (a hidden tab, where no poll runs) is a base, not a rate over the
+  gap. A call that says the plugin
   is not there (the package removed under the page, or rpcd reloading
   at a package install) is made again a minute later, whether the
   plugin had answered before or not; its empty answer (`{}`, no read
@@ -1700,7 +2450,8 @@ measured on few devices so far.
   only) and writefile only, its two answers to rpcd ("list": the one
   method, no arguments; "call hosts") and no input read, the table
   opened for reading, the accounting switch and its own files read
-  bounded, the two neighbour dumps, the one theme option, writes to its
+  bounded, the two neighbour dumps, the two theme options (Low-power
+  router, Client rates), writes to its
   own directory only, root's, 0700 and 0600, through a file beside, the
   lock, 0600, and an answer of MACs and counts; altered copies of the
   plugin are refused. `tests/traffic.test.js` runs the plugin as rpcd
@@ -1734,8 +2485,8 @@ measured on few devices so far.
   nothing about the device but the login page's hostname and the HTTPS
   ports its script may move to (none with `luci.main.vantage_https`
   `stay`), and of the
-  Appearance only the colour mode, the login background, whether
-  Low-power router is on and Motion when not in focus. Not in the theme's control: LuCI's core
+  Appearance only the colour mode, the Text size, the login background,
+  whether Low-power router is on and Motion when not in focus. Not in the theme's control: LuCI's core
   `header.ut` prints `L = new LuCI({...})` after the theme header on every
   page, with the LuCI build and package-database time in the `luci.js`
   URL and `nodespec: dispatched`, which on an anonymous 404 is the whole
@@ -1763,7 +2514,7 @@ measured on few devices so far.
   interface), limited to `get_clients`/`get_status`. No group of the app
   grants a uci write or reads Wi-Fi keys (LuCI's own groups can, such as
   `luci-base-network-status`); the only writes are the plugin's
-  `set_alias` and `set_quiet`, whose validation `tests/plugin.test.js`
+  `set_alias`, `set_port` and `set_quiet`, whose validation `tests/plugin.test.js`
   checks against the view's and the replay's.
 - Provider tiles (experimental, above): the dashboard calls only
   `vantage.tile.<id> status`, without arguments, for ids its session's
@@ -1779,15 +2530,19 @@ measured on few devices so far.
   Invented locally administered MACs use the 02:00:5E:xx:xx:xx prefix
   (IANA OUI with the U/L bit set; e.g. the replay's synthetic BSSIDs);
   no other MACs pass.
-- The dashboard starts one program, from its executable rpcd plugin
-  `luci.vantage.ports` (#156), in a process of rpcd's: `/usr/sbin/ethtool
-  -S` and the name of one of the device's own DSA ports, which the plugin
-  finds in `/sys/class/net` and holds to letters, digits, `_` and `-`
-  (never first), at most 32 ports, none after its first second and 32
-  KiB of each run read, one call at a time (a lock on an empty file of
-  its own in `/var/run/vantage-ports`, the one thing it writes); nothing
-  the caller sends reaches the command,
-  and without a DSA port or `ethtool` nothing is started. Its read group
+- The dashboard starts one of two programs, from its executable rpcd
+  plugin `luci.vantage.ports` (#156, #166), in a process of rpcd's:
+  `/usr/sbin/ethtool -S` and the name of one of the device's own DSA
+  ports, which the plugin finds in `/sys/class/net` and holds to
+  letters, digits, `_` and `-` (never first); or, on a device without a
+  DSA port, `/sbin/swconfig dev <switch> port <number> get mib`, a read
+  of the WAN port's counters, with a switch's name from `/etc/board.json`
+  held to the same rule and a port's number the plugin prints itself.
+  At most 32 ports, none after its first second and 32 KiB of each run
+  read, one call at a time (a lock on an empty file of its own in
+  `/var/run/vantage-ports`, the one thing it writes); nothing the caller
+  sends reaches a command, and without a DSA port or `ethtool`, and
+  without a swconfig switch or `swconfig`, nothing is started. Its read group
   grants the call and no other group of a Vantage package names it;
   `luci.vantage` starts nothing. `test_acl_policy.js` pins all of it.
 - Apart from that, `luci-app-vantage-aps` (optional) is the only Vantage

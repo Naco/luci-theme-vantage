@@ -12,7 +12,8 @@
 #
 # Catalogues: luci-app-vantage/po/<lang>/vantage.po,
 # luci-app-vantage-aps/po/<lang>/vantage-aps.po,
-# luci-app-vantage-traffic/po/<lang>/vantage-traffic.po and
+# luci-app-vantage-traffic/po/<lang>/vantage-traffic.po,
+# luci-app-vantage-tailscale/po/<lang>/vantage-tailscale.po and
 # luci-theme-vantage/po/<lang>/vantage-theme.po, each with its template in
 # po/templates/. `#:` references are relative to the repository root.
 # dev/i18n/luci-languages.mk is luci.mk's language list and package-name
@@ -32,7 +33,7 @@ LUCI_REV=75a306df84a020c57a631ef5b4c02ace56d93387
 LUCI_URL=https://github.com/openwrt/luci.git
 
 # package directory:catalogue name
-CATALOGS=(luci-app-vantage:vantage luci-app-vantage-aps:vantage-aps luci-app-vantage-traffic:vantage-traffic luci-theme-vantage:vantage-theme)
+CATALOGS=(luci-app-vantage:vantage luci-app-vantage-aps:vantage-aps luci-app-vantage-traffic:vantage-traffic luci-app-vantage-tailscale:vantage-tailscale luci-theme-vantage:vantage-theme)
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -153,8 +154,9 @@ make_templates() {
 		pot=$out/$pkg/po/templates/$cat.pot
 		mkdir -p "${pot%/*}"
 		# unwrapped, as the catalogues are: where a long line is broken
-		# differs between gettext versions
-		( cd "$repo" && LC_ALL=C perl "$luci/build/i18n-scan.pl" "$pkg" ) | msgcat --no-wrap - > "$pot.new"
+		# differs between gettext versions; file-only locations prevent
+		# line edits from churning every catalogue and colliding across PRs
+		( cd "$repo" && LC_ALL=C perl "$luci/build/i18n-scan.pl" "$pkg" ) | msgcat --no-wrap --add-location=file - > "$pot.new"
 		[ "$(head -n 1 "$pot.new")" = 'msgid ""' ] || die "i18n-scan.pl produced no template for $pkg"
 		mv -f -- "$pot.new" "$pot"
 	done
@@ -172,6 +174,11 @@ merge_catalogs() {
 			cat "$log" >&2; die "merging the $pkg catalogues failed"
 		fi
 		[ "$mode" = check ] || grep -o 'Updating [^ ]*\.po' "$log" | sed 's/^/update.sh: /' >&2 || true
+		for f in "$root/$pkg/po"/*/*.po; do
+			[ -f "$f" ] || continue
+			msgcat --no-wrap --add-location=file -o "$f.new" "$f"
+			mv -f -- "$f.new" "$f"
+		done
 	done
 }
 

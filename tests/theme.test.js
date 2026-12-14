@@ -89,6 +89,20 @@ test('form chrome: never stands between LuCI nodes, never changes their text', (
 	   through nextElementSibling */
 	assert.deepEqual(field.match(placing), [ 'appendChild' ]);
 	assert.match(field, /row\.appendChild\(this\.helpToggle\(/);
+	/* a description with a control or a LuCI widget in it is no help text:
+	   folded to one line, its buttons were cut in half (#184). A hidden
+	   input alone (a form's bookkeeping) does not make it one */
+	assert.ok(src.includes("\nconst HELP_NOT = 'input:not([type=\"hidden\"]), select, textarea, button, .btn, .cbi-button, .cbi-dropdown, .cbi-dynlist';\n"));
+	assert.ok(field.includes("\t\tif (desc.querySelector(HELP_NOT)) return;\n\t\tconst row = "));
+	/* a page or section intro too; one folded before a view put a control
+	   into it loses the fold's marks, or it would stay cut with no button */
+	assert.ok(intro.includes("\t\tif (!desc.textContent.trim() || desc.querySelector(HELP_NOT)) {\n\t\t\tdesc.removeAttribute('data-v-help');\n\t\t\tdesc.removeAttribute('data-v-end');\n\t\t\treturn;\n\t\t}\n\t\tdesc.insertBefore("));
+	/* and the box of a button a view removed is closed, never asked for its parent
+	   (closed by the theme: a hover that waits on another button stays, tests/theme-help.test.js) */
+	assert.match(src, /\tdecorateForms\(\) \{\n(?:\t\t(?:\/\*|   )[^\n]*\n)*\t\tif \(this\.helpBtn && !this\.helpBtn\.isConnected\) this\.closeHelp\(false, true\);\n/);
+	assert.ok(src.includes("\t\t\tif (intro && intro.matches('.cbi-map-descr, .cbi-section-descr') && intro.contains(ev.target)) return;\n"));
+	/* a hover opens no box for a button that is gone, or no longer drawn */
+	assert.ok(src.includes("window.setTimeout(() => { if (btn.getClientRects().length) this.openHelp(btn, desc, false, false); }, this.helpBtn ? 0 : 120);"));
 	/* intro help goes inside the description, never beside it: ui.tabs finds
 	   a tab menu as its pane group's previous sibling */
 	assert.deepEqual(intro.match(placing), [ 'insertBefore' ]);
@@ -100,6 +114,209 @@ test('form chrome: never stands between LuCI nodes, never changes their text', (
 	/* a heading that holds a control (Overview's Hide/Show label) is never hidden */
 	const repeats = src.slice(src.indexOf('\tmarkRepeats() {'));
 	assert.match(repeats, /h\.querySelector\('a, button, input, select, \[data-clickable\], \[tabindex\]'\)\) return;/);
+});
+
+test('Text size: a line under the options says what a pick comes to where the window holds it down', () => {
+	require('./luci-stub');      /* String.prototype.format */
+	const start = src.indexOf('\tsyncTextNote() {'), end = src.indexOf('\n\t},\n', start);
+	assert.ok(start > 0 && end > start);
+	/* the browser's own size is the probe's (font-size: medium), the page's the root's */
+	const run = (pref, base, now) => {
+		const self = { textNote: { textContent: 'old', hidden: false }, textProbe: 'probe', root: 'root', textPref: () => pref };
+		const window = { getComputedStyle: el => ({ fontSize: (el === 'probe' ? base : now) + 'px' }) };
+		new Function('window', '_', 'return function ' + src.slice(start, end).trim() + '\n}')(window, t => t).call(self);
+		return self.textNote;
+	};
+	assert.deepEqual(run('200', 16, 32), { textContent: '', hidden: true }, 'the pick in force: no line');
+	assert.deepEqual(run('200', 16, 24), { textContent: 'This window is too narrow for more than 1.5×.', hidden: false }, 'a 390 px phone');
+	assert.deepEqual(run('150', 16, 22.1538), { textContent: 'This window is too narrow for more than 1.3×.', hidden: false }, 'tenths, rounded down');
+	assert.deepEqual(run('125', 20, 25), { textContent: '', hidden: true }, 'a browser with larger text of its own');
+	assert.deepEqual(run('200', 20, 30), { textContent: 'This window is too narrow for more than 1.5×.', hidden: false });
+	assert.deepEqual(run('100', 16, 16), { textContent: '', hidden: true });
+	/* the stylesheet's part: the probe keeps the browser's size, and the line is announced with the group */
+	const css = fs.readFileSync(path.join(__dirname, '../luci-theme-vantage/htdocs/luci-static/vantage/vantage.css'), 'utf8');
+	assert.match(css, /\.vt-text-probe \{ position: absolute; visibility: hidden; font-size: medium; \}/);
+	assert.ok(src.includes("set.setAttribute('aria-describedby', 'vt-text-help');") && src.includes("'class': 'vt-appear-note', 'id': 'vt-text-help', 'hidden': 'hidden'"));
+	assert.ok(src.includes('this.syncTextNote();'), 'with every sync of the panel');
+});
+
+/* Appearance as the theme builds it, on a page just big enough for it: a box
+   that is hidden gives up the focus as a browser's does, and the window's
+   resize listeners are the theme's own */
+function appearancePage() {
+	require('./luci-stub');      /* String.prototype.format */
+	const doc = { activeElement: null, getElementById: () => null, querySelector: () => null, addEventListener() {}, createTextNode: t => ({ nodeType: 3, data: String(t) }) };
+	const store = {}, heard = {};
+	/* "input:checked", 'input[name="vt-text"]:checked', "fieldset": one tag, attributes, :checked */
+	const matches = (el, sel) => {
+		const m = /^([a-z]+)((?:\[[\w-]+="[^"]*"\])*)(:checked)?$/.exec(sel);
+		assert.ok(m, 'a selector this page understands: ' + sel);
+		return el.tagName === m[1].toUpperCase() && (!m[3] || el.checked) && (m[2].match(/\[[^\]]+\]/g) || []).every(a => { const kv = /\[([\w-]+)="([^"]*)"\]/.exec(a); return el.getAttribute(kv[1]) === kv[2]; });
+	};
+	class El {
+		constructor(tag, attrs, kids) {
+			this.nodeType = 1; this.tagName = tag.toUpperCase(); this.attrs = {}; this.children = []; this.parentNode = null; this.listeners = {}; this.style = {}; this.checked = false; this.shut = false;
+			for (const [ k, v ] of Object.entries(attrs || {})) this.setAttribute(k, v);
+			for (const c of [].concat(kids == null ? [] : kids)) this.appendChild(typeof c === 'object' ? c : doc.createTextNode(c));
+		}
+		setAttribute(k, v) { if (k === 'hidden') this.hidden = true; else this.attrs[k] = String(v); }
+		getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+		removeAttribute(k) { delete this.attrs[k]; }
+		get name() { return this.attrs.name; }
+		get value() { return this.attrs.value; }
+		get hidden() { return this.shut; }
+		/* what is hidden cannot keep the focus: it falls to the page */
+		set hidden(on) { this.shut = !!on; if (on && this.contains(doc.activeElement)) doc.activeElement = doc.body; }
+		appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
+		addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); }
+		fire(t) { (this.listeners[t] || []).forEach(f => f({ type: t, target: this, preventDefault() {}, stopPropagation() {} })); }
+		contains(n) { for (; n; n = n.parentNode) if (n === this) return true; return false; }
+		all() { return this.children.filter(c => c.nodeType === 1).reduce((a, c) => a.concat(c, c.all()), []); }
+		querySelectorAll(sel) { return this.all().filter(e => matches(e, sel)); }
+		querySelector(sel) { return this.querySelectorAll(sel)[0] || null; }
+		get isConnected() { return doc.body.contains(this); }
+		get drawn() { for (let n = this; n; n = n.parentNode) if (n.hidden) return false; return this.isConnected; }
+		focus() { if (this.drawn) doc.activeElement = this; }
+		getClientRects() { return this.drawn ? [ {} ] : []; }
+		getBoundingClientRect() { return { left: 1300, right: 1336, top: 8, bottom: 44 }; }
+		get offsetWidth() { return 320; }
+		get offsetHeight() { return 600; }
+		get textContent() { return this.children.map(c => (c.nodeType === 3 ? c.data : c.textContent)).join(''); }
+		set textContent(v) { this.children = v ? [ doc.createTextNode(v) ] : []; }
+	}
+	const E = (tag, attrs, kids) => new El(tag, attrs, kids);
+	doc.body = E('body');
+	doc.createElementNS = (ns, tag) => E(tag);
+	const window = {
+		innerWidth: 1440, innerHeight: 1000, resized: 0, scaled: 0,
+		clearTimeout() {}, getComputedStyle: () => ({ fontSize: '16px' }),
+		addEventListener: (t, f) => { (heard[t] = heard[t] || []).push(f); },
+		dispatchEvent: ev => { if (ev.type === 'resize') window.resized++; (heard[ev.type] || []).forEach(f => f(ev)); },
+		vantageText: { apply() { window.scaled++; } }
+	};
+	const localStorage = { getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: k => { delete store[k]; } };
+	const proto = new Function('baseclass', 'ui', 'rpc', 'host', 'E', 'L', '_', 'document', 'window', 'localStorage', src)(
+		{ extend: x => x }, {}, { declare: () => () => Promise.resolve({}) }, {}, E, {}, t => t, doc, window, localStorage);
+	const root = E('html', { 'data-vt-look-save': 'no', 'data-vt-text': '100' });
+	const shell = Object.assign(Object.create(proto), { root });
+	const gear = doc.body.appendChild(E('button', { 'id': 'vt-look' }));
+	const p = { shell, doc, gear, window, store };
+	p.radio = (name, value) => shell.appear.all().find(e => e.tagName === 'INPUT' && e.name === name && e.value === value);
+	p.at = () => { const a = doc.activeElement; return a === doc.body ? 'page' : a === gear ? 'gear' : a.tagName === 'INPUT' ? a.name + '=' + a.value : a.tagName.toLowerCase(); };
+	/* a pick as a browser makes it: by an arrow key or a click the radio has the focus when it changes, in a
+	   browser that gives a clicked radio none (Safari) the click left it on the page */
+	p.pick = (name, value, focused) => {
+		const r = p.radio(name, value);
+		if (focused === false) doc.activeElement = doc.body; else r.focus();
+		shell.appear.all().forEach(e => { if (e.name === name) e.checked = e === r; });
+		r.fire('change');
+	};
+	return p;
+}
+
+test('Text size: the panel opens again after a pick with the focus where the reader was (the picked size), not on the first group', () => {
+	const p = appearancePage(), shell = p.shell;
+	shell.openAppearance(p.gear);
+	assert.equal(p.at(), 'vt-colour=auto', 'opened from the gear: the first group\'s pick');
+	/* by the arrow keys: each next key belongs to Text size, and Colour theme keeps its pick */
+	p.radio('vt-text', '100').focus();
+	for (const v of [ '125', '150', '200' ]) {
+		p.pick('vt-text', v);
+		assert.deepEqual([ p.at(), shell.root.getAttribute('data-vt-text'), shell.appear.hidden, shell.appearBtn === p.gear ], [ 'vt-text=' + v, v, false, true ], v);
+	}
+	assert.deepEqual([ p.window.resized, p.window.scaled, shell.themePref() ], [ 3, 3, 'auto' ], 'a resize and the media conditions with each pick');
+	/* a click in a browser that gives a clicked radio no focus: the picked size, not the first group */
+	p.pick('vt-text', '125', false);
+	assert.equal(p.at(), 'vt-text=125');
+	/* the size picked in another tab while the reader is in another group: the panel moves, the reader does not */
+	p.radio('vt-login', 'grid').focus();
+	p.store['vantage.text.own'] = '150';
+	shell.applyText();
+	assert.deepEqual([ p.at(), shell.appear.hidden, p.radio('vt-text', '150').checked ], [ 'vt-login=grid', false, true ]);
+	const check = shell.appear.all().find(e => e.tagName === 'BUTTON');
+	check.focus();
+	p.store['vantage.text.own'] = '100';
+	shell.applyText();
+	assert.equal(p.doc.activeElement, check, 'a button of the panel too');
+	/* another group's pick closes nothing and moves nothing */
+	const opened = p.window.resized;
+	p.pick('vt-login', 'stars');
+	assert.deepEqual([ p.at(), shell.appear.hidden, p.window.resized ], [ 'vt-login=stars', false, opened ]);
+	/* closed: a size from another tab leaves it closed and the focus on the gear */
+	shell.closeAppearance(true);
+	p.store['vantage.text.own'] = '200';
+	shell.applyText();
+	assert.deepEqual([ p.at(), shell.appear.hidden, shell.root.getAttribute('data-vt-text') ], [ 'gear', true, '200' ]);
+	shell.openAppearance(p.gear);
+	assert.equal(p.at(), 'vt-colour=auto', 'and from the gear it opens on the first group as before');
+});
+
+/* login.js on a page just big enough for it: p.heads are the packets' heads of the frame drawn last (each a
+   3 px square), p.frame(ms) is the display's next frame, p.resize() the window's */
+function loginPage(o) {
+	const loginJs = fs.readFileSync(path.join(__dirname, '..', 'luci-theme-vantage/htdocs/luci-static/vantage/login.js'), 'utf8');
+	const p = { root: 'root' in o ? o.root : 16, heads: [], draws: 0, canvases: 0, rafs: [], on: {}, now: 0 };
+	class Path { moveTo() {} lineTo() {} rect(x, y, w, h) { if (w === 3 && h === 3) p.heads.push([ x + 1.5, y + 1.5 ]); } }
+	const ctx = { setTransform() {}, clearRect() { p.draws++; p.heads = []; }, stroke() {}, fill() {} };
+	const document = {
+		documentElement: { getAttribute: k => (o.attrs || {})[k] || null },
+		createElement: () => { p.canvases++; return { getContext: () => ctx, setAttribute() {} }; },
+		body: { insertBefore() {}, firstChild: null }, querySelector: () => null
+	};
+	const matchMedia = () => ({ matches: !!o.reduced });
+	const window = { innerWidth: o.w || 1440, innerHeight: o.h || 1000, devicePixelRatio: 1, matchMedia, addEventListener: (t, f) => { (p.on[t] = p.on[t] || []).push(f); } };
+	const store = { getItem: k => (o.store || {})[k] || null, removeItem() {} };
+	const style = () => ({ fontSize: p.root === null ? '' : p.root + 'px', getPropertyValue: () => '' });
+	new Function('document', 'window', 'localStorage', 'sessionStorage', 'getComputedStyle', 'matchMedia', 'Path2D', 'requestAnimationFrame', 'cancelAnimationFrame', loginJs)(
+		document, window, store, store, style, matchMedia, Path, f => { p.rafs.push(f); return p.rafs.length; }, () => {});
+	p.frame = ms => { p.now += ms || 16; p.rafs.splice(0).forEach(f => f(p.now)); };
+	p.resize = (w, h, root) => { window.innerWidth = w; window.innerHeight = h; if (root) p.root = root; (p.on.resize || []).forEach(f => f()); };
+	/* how far a coordinate is from a grid line: the lines are 1px wide from each multiple of the pitch, a packet runs down their middle */
+	p.off = (v, pitch) => { const m = ((v - .5) % pitch + pitch) % pitch; return Math.min(m, pitch - m); };
+	p.crossings = pitch => p.heads.every(h => p.off(h[0], pitch) < 1e-6 && p.off(h[1], pitch) < 1e-6);
+	p.lines = pitch => p.heads.every(h => p.off(h[0], pitch) < 1e-6 || p.off(h[1], pitch) < 1e-6);
+	return p;
+}
+
+/* The login page's grid is in the stylesheet, its lines 2rem apart: 32 px at the default size, 48 at 1.5×, and
+   less than the pick where a narrow window holds the size down. The packets run on those lines. */
+test('login packets: on the page grid\'s lines at every text size, and started over when the size changes', () => {
+	const css = fs.readFileSync(path.join(__dirname, '..', 'luci-theme-vantage/htdocs/luci-static/vantage/vantage.css'), 'utf8');
+	assert.equal(css.split('1px, transparent 1px) 0 0 / 2rem 2rem,').length, 5, 'the grid of both themes: from the top left corner, 2rem a square');
+	for (const [ root, pitch ] of [ [ 16, 32 ], [ 20, 40 ], [ 24, 48 ], [ 32, 64 ], [ 12, 24 ], [ 22.1538, 44.3076 ] ]) {
+		const p = loginPage({ root });
+		assert.ok(p.heads.length === 40 && p.crossings(pitch), `${root} px: they start on crossings ${pitch} px apart`);
+		/* they move, and turn at crossings only: a head is on a line in every frame */
+		const first = JSON.stringify(p.heads);
+		for (let i = 0; i < 400; i++) { p.frame(16); assert.ok(p.lines(pitch), `${root} px, frame ${i}: on a line`); }
+		assert.notEqual(JSON.stringify(p.heads), first, 'they moved');
+		assert.ok(!p.crossings(pitch), 'between crossings by now');
+	}
+	/* a window made narrow holds the size down (vantage.css, html): another pitch, so the packets start over on it */
+	const p = loginPage({ root: 24 });
+	for (let i = 0; i < 50; i++) p.frame(16);
+	p.resize(360, 780, 22.1538);
+	assert.ok(p.heads.length > 0 && p.crossings(44.3076), 'on the new grid\'s crossings at once');
+	for (let i = 0; i < 200; i++) { p.frame(16); assert.ok(p.lines(44.3076)); }
+	/* a resize that leaves the size alone leaves the packets where they are */
+	p.resize(1440, 1000, 24);
+	for (let i = 0; i < 50; i++) p.frame(16);
+	const before = JSON.stringify(p.heads);
+	p.resize(1500, 1100);
+	assert.equal(JSON.stringify(p.heads), before, 'no new start at every resize');
+	/* a size that cannot be read: the default's grid */
+	assert.ok(loginPage({ root: null }).crossings(32));
+	/* reduced motion: one still frame, on the grid; Low-power router or no background: no canvas at all */
+	const still = loginPage({ root: 24, reduced: true });
+	assert.deepEqual([ still.draws, still.rafs.length, still.heads.length, still.crossings(48) ], [ 1, 0, 40, true ]);
+	still.resize(360, 780, 22.1538);
+	assert.deepEqual([ still.draws, still.rafs.length, still.crossings(44.3076) ], [ 2, 0, true ], 'drawn again for the new window, still');
+	assert.deepEqual([ loginPage({ root: 24, attrs: { 'data-vt-look-power': 'low' } }).canvases, loginPage({ root: 24, store: { 'vantage.power.own': 'low' } }).canvases,
+		loginPage({ root: 24, attrs: { 'data-vt-look-login': 'none' } }).canvases, loginPage({ root: 24 }).canvases ], [ 0, 0, 0, 1 ]);
+	/* the starfield has no grid to keep to: it draws as before at any size */
+	const stars = loginPage({ root: 24, attrs: { 'data-vt-look-login': 'stars' } });
+	stars.frame(16);
+	assert.deepEqual([ stars.draws, stars.heads.length ], [ 2, 0 ]);
 });
 
 /* a top-level function of menu-vantage.js, with the ones it calls */
@@ -513,7 +730,7 @@ test('Appearance: the templates and the login page read the same keys, in the sa
 	const table = /\nconst LOOK = (\{[\s\S]*?\n\});\n/.exec(src);
 	assert.ok(table, 'found LOOK');
 	const LOOK = new Function('THEME_KEY', 'LOGIN_KEY', 'BACKDROP_KEY', 'return ' + table[1])('vantage.theme', 'vantage.login', 'vantage.backdrop.v1');
-	assert.deepEqual(Object.keys(LOOK), [ 'theme', 'login', 'backdrop', 'power', 'unfocused', 'brand', 'units' ]);
+	assert.deepEqual(Object.keys(LOOK), [ 'theme', 'login', 'backdrop', 'power', 'unfocused', 'brand', 'units', 'rates', 'text' ]);
 	assert.ok(header.includes("look('brand', [ 'none', 'hostname', 'model' ])"), 'the template keeps the same brand values');
 	assert.ok(header.includes("look('units', [ 'bits', 'bytes' ])"), 'the template keeps the same units values');
 	assert.ok(header.includes("look('theme', 'vantage.theme.own', 'vantage.theme', [ 'auto', 'light', 'dark' ])"));
@@ -548,7 +765,41 @@ test('Appearance: the templates and the login page read the same keys, in the sa
 	assert.ok(src.includes("const UNITS_EVENT = 'vantage:units';"));
 	assert.ok(src.indexOf('this.backdropGroup(),') < src.indexOf("this.appearGroup('vt-units'") && src.indexOf("this.appearGroup('vt-units'") < src.indexOf("this.appearGroup('vt-power'"),
 		'Speed units sits between the network path\'s background and Low-power router');
+	/* Client rates (#178): handed over the same way; the dashboard reads the attribute at each step of its lane */
+	assert.ok(header.includes("look('rates', [ '5', '2' ])"), 'the template keeps the same rates values');
+	assert.ok(header.includes("look('rates', 'vantage.rates.own', 'vantage.rates', [ '5', '2' ])"), 'this browser\'s pick, before the first paint');
+	assert.ok(!/rates/.test(login) && !/rates/.test(loginJs), 'the login page has no use for it');
+	assert.equal(src.split('this.applyRates();').length, 3, 'applied when the page opens and when another tab picks');
+	assert.ok(src.includes("else if (name === 'rates') root.setAttribute('data-vt-look-rates', value);"), 'a saved pick becomes the page\'s');
+	assert.ok(src.includes("'vt-rates': this.ratesPref()"), 'the panel shows the pick in force');
+	assert.equal(src.split("'vt-rates': 'rates'").length, 2, 'a failed save can be tried again');
+	assert.ok(src.indexOf("this.appearGroup('vt-units'") < src.indexOf('this.ratesGroup(),') && src.indexOf('this.ratesGroup(),') < src.indexOf("this.appearGroup('vt-power'"),
+		'Client rates sits between Speed units and Low-power router');
+	const app = require('./dom-stub').dashboardSources();
+	assert.ok(app.includes("root.getAttribute('data-vt-rates') === '2'"), 'the dashboard reads the attribute this sets, and the faster value');
+	assert.ok(src.includes("this.root.setAttribute('data-vt-rates', v);"));
 	assert.ok(src.includes("'vt-unfocused': this.unfocusedPref()"), 'the panel shows the pick in force');
+	/* Text size: the router's pick and this browser's, set before the stylesheet is read, on the login page too; text.js
+	   follows the stylesheet it scales the window widths of */
+	const SIZES = "[ '100', '125', '150', '200' ]";
+	assert.ok(header.includes(`look('text', ${SIZES})`) && login.includes(`look('text', ${SIZES})`), 'the templates keep the same sizes');
+	assert.ok(header.includes(`r.setAttribute('data-vt-text', look('text', 'vantage.text.own', 'vantage.text', ${SIZES}));`), 'this browser\'s pick, before the first paint');
+	assert.ok(login.includes('data-vt-look-text="{{ look_text }}"'));
+	assert.ok(login.includes(`ok = ${SIZES}; p = '100';\n\ttry { v[0] = localStorage.getItem('vantage.text.own'); v[2] = localStorage.getItem('vantage.text'); } catch (e) {}`), 'the login page picks by the same order');
+	assert.ok(login.includes("r.setAttribute('data-vt-text', p);"));
+	for (const [ name, page ] of [ [ 'header.ut', header ], [ 'sysauth.ut', login ] ]) {
+		const css = page.indexOf('<link rel="stylesheet" href="{{ media }}/vantage.css'), js = page.indexOf('<script src="{{ media }}/text.js"></script>');
+		assert.ok(css > 0 && js > css && page.indexOf("setAttribute('data-vt-text'") < css, `${name}: the attribute, the stylesheet, then text.js`);
+	}
+	assert.equal(src.split('this.applyText();').length, 3, 'applied when the page opens and when another tab picks');
+	assert.ok(src.includes("else if (name === 'text') root.setAttribute('data-vt-look-text', value);"), 'a saved pick becomes the page\'s');
+	assert.ok(src.includes("'vt-text': this.textPref()"), 'the panel shows the pick in force');
+	assert.equal(src.split("'vt-text': 'text'").length, 2, 'a failed save can be tried again');
+	assert.ok(src.includes("this.appearGroup('vt-text', _('Text size'), [ [ '100', '1×' ], [ '125', '1.25×' ], [ '150', '1.5×' ], [ '200', '2×' ] ], v => this.setTextPref(v));"));
+	assert.ok(src.indexOf("group('vt-colour'") < src.indexOf('this.textGroup(),') && src.indexOf('this.textGroup(),') < src.indexOf("group('vt-logo-name'"), 'Text size sits under Colour theme');
+	/* a pick: the attribute, the media conditions again, and a resize for whatever lays itself out by the window */
+	assert.ok(src.includes("this.root.setAttribute('data-vt-text', v);\n\t\t\twindow.vantageText.apply();\n\t\t\twindow.dispatchEvent(new Event('resize'));\n\t\t\tif (btn && btn.isConnected && btn.getClientRects().length) this.openAppearance(btn, at);"),
+		'and Appearance, which that resize closes, opens again under its button, the focus where it was: the sizes can be tried in a row');
 	for (const [ name, k ] of Object.entries(LOOK)) {
 		assert.match(k.own, /^vantage\.[a-z]+\.own$/, name);
 		assert.ok(header.includes(`data-vt-look-${name}="{{ look_${name} }}"`), `header hands over ${name}`);
@@ -560,6 +811,7 @@ test('Appearance: the templates and the login page read the same keys, in the sa
 	assert.deepEqual(LOOK.unfocused.ok, [ 'still', 'moving' ], 'nothing moves without the focus unless picked');
 	assert.deepEqual(LOOK.brand.ok, [ 'none', 'hostname', 'model' ], 'nothing next to the logo unless picked');
 	assert.deepEqual(LOOK.units.ok, [ 'bits', 'bytes' ], 'traffic reads in bits unless picked');
+	assert.deepEqual(LOOK.rates.ok, [ '5', '2' ], 'clients are rated every 5 s unless picked');
 	assert.ok(!login.includes('vt-look-brand'), 'the login page shows no device name');
 	/* saved in config vantage_theme, section appearance, and nowhere else */
 	assert.deepEqual([ ...src.matchAll(/callLook(?:Set|Commit|Revert)\(([^)]*?)[,)]/g) ].map(m => m[1]), [ "'vantage_theme'", "'vantage_theme'", "'vantage_theme'", "'vantage_theme'" ]);
@@ -751,7 +1003,7 @@ test('Customize: the theme, the template and the dashboard keep the same chart s
 	assert.deepEqual(charts, series.CHART_STYLES);
 	assert.ok(header.includes(`look('chart', ${JSON.stringify(charts).replace(/"/g, "'").replace(/,/g, ', ').replace('[', '[ ').replace(']', ' ]')})`));
 	/* the network path's form (#157): the same forms in the theme, the template and the dashboard, full first (the default) */
-	const app = fs.readFileSync(path.join(__dirname, '..', 'luci-app-vantage/htdocs/luci-static/resources/view/vantage/overview.js'), 'utf8');
+	const app = require('./dom-stub').dashboardSources();
 	const paths = new Function('return ' + /const VIEW_PATHS = (\[[^\]]*\]);/.exec(src)[1])();
 	assert.deepEqual(paths, new Function('return ' + /^var PATH_FORMS = (\[[^\]]*\]);/m.exec(app)[1])());
 	assert.deepEqual(paths, [ 'full', 'compact' ]);
@@ -769,10 +1021,10 @@ test('Customize: the theme, the template and the dashboard keep the same chart s
 	assert.ok(header.includes(`const form = ${form};`) && header.includes('match(v, form)'), 'the template reads what the theme writes');
 	const re = new Function('return ' + form)();
 	/* every tile of every default layout, shown and hidden, fits the form and comes back:
-	   without and with the WireGuard tile, without and with the Ports tile */
+	   without and with the WireGuard tile, the Ports tile and the UPnP tile */
 	for (const tier of [ 'wide', 'mid', 'narrow' ]) for (const wired of [ false, true ]) {
-		for (const hide of [ false, true ]) for (const wg of [ false, true ]) for (const ports of [ false, true ]) {
-			const list = layout.compact(layout.defaults(tier, wired, wg, ports).map(e => Object.assign({}, e, { hide })));
+		for (const hide of [ false, true ]) for (const wg of [ false, true ]) for (const ports of [ false, true ]) for (const upnp of [ false, true ]) {
+			const list = layout.compact(layout.defaults(tier, wired, wg, ports, [], upnp).map(e => Object.assign({}, e, { hide })));
 			const text = layout.encode(list);
 			assert.match(text, re, text);
 			const k = layout.key(tier, wired), opt = layout.option(k);
@@ -783,15 +1035,15 @@ test('Customize: the theme, the template and the dashboard keep the same chart s
 	}
 	/* the longest tile name still fits */
 	for (const id of layout.TILES) assert.match(`${id}:0:1`, re, id);
-	/* a layout holds twelve entries: the nine tiles there are, and room for three more before the form must grow again */
-	const all = layout.defaults('wide', false, true, true);
+	/* a layout holds thirteen entries: the ten tiles there are, and room for three more before the form must grow again */
+	const all = layout.defaults('wide', false, true, true, [], true);
 	assert.equal(all.length, layout.TILES.length);
-	assert.ok(layout.TILES.length <= 12, 'a tile more than the form takes: widen VIEW_LAYOUT and the template\'s form together');
+	assert.ok(layout.TILES.length <= 13, 'a tile more than the form takes: widen VIEW_LAYOUT and the template\'s form together');
 	const entries = n => Array.from({ length: n }, (x, i) => i < all.length ? layout.encode([ all[i] ]) : 'hero:0:1:h').join(' ');
-	for (let n = 1; n <= 12; n++) assert.match(entries(n), re, n + ' entries');
-	assert.doesNotMatch(entries(13), re, 'a thirteenth entry is no layout');
-	assert.doesNotMatch(entries(12) + ' ', re);
-	assert.ok(form.endsWith('){0,11})$/'), 'one entry and up to eleven more');
+	for (let n = 1; n <= 13; n++) assert.match(entries(n), re, n + ' entries');
+	assert.doesNotMatch(entries(14), re, 'a fourteenth entry is no layout');
+	assert.doesNotMatch(entries(13) + ' ', re);
+	assert.ok(form.endsWith('){0,12})$/'), 'one entry and up to twelve more');
 	/* a failed save can be done again: only one under way stops a repeat */
 	assert.match(src, /pending\[name\] === value && !failed\[name\]/);
 	assert.match(src, /'click', \(\) => \{ if \(input\.checked && \(this\.lookFailed \|\| \{\}\)\[look\]\) set\(o\[0\]\)/);
@@ -1050,7 +1302,7 @@ test('daily update check: nothing asked from a hidden tab or the login page', as
 		assert.doesNotMatch(body, /vantage\.update|vt-update|L\.require|fetch\(|XMLHttpRequest/, name);
 	assert.ok(!login.includes('menu-vantage'), 'the login page loads no menu script');
 	assert.deepEqual([ ...(login + loginJs).matchAll(/localStorage\.getItem\('([^']+)'\)/g) ].map(m => m[1]).sort(),
-		[ 'vantage.login', 'vantage.login.own', 'vantage.power', 'vantage.power.own', 'vantage.theme', 'vantage.theme.own', 'vantage.unfocused', 'vantage.unfocused.own' ],
+		[ 'vantage.login', 'vantage.login.own', 'vantage.power', 'vantage.power.own', 'vantage.text', 'vantage.text.own', 'vantage.theme', 'vantage.theme.own', 'vantage.unfocused', 'vantage.unfocused.own' ],
 		'what the login page reads from this browser');
 	assert.match(footer, /\{% if \(ctx\.authsession && !blank_page\): %\}\n<script>L\.require\('menu-vantage'\);<\/script>/, 'the menu script loads for a session only');
 });
@@ -1217,7 +1469,7 @@ test('daily update check: the dot on the gear, its label, and the manual check\'
 	const dot = /\n#vt-look\[data-vt-update\]::after \{([^}]*)\}/.exec(css);
 	assert.ok(dot, 'the dot\'s rule');
 	assert.match(dot[1], /content:\s*"";/);
-	assert.match(dot[1], /width:\s*7px;\s*height:\s*7px;\s*border-radius:\s*50%/, 'the indicators\' size');
+	assert.match(dot[1], /width:\s*\.4375rem;\s*height:\s*\.4375rem;\s*border-radius:\s*50%/, 'the indicators\' size');
 	assert.match(dot[1], /background:\s*var\(--info\)/);
 	assert.doesNotMatch(dot[1], /animation|transition/);
 	/* the gear's own drawing is the template's, untouched: the script changes attributes only */
@@ -1309,7 +1561,7 @@ test('daily update check: this browser\'s alone: never saved for every browser, 
 	/* it is not one of the looks: setLook, the router's attributes and the other-tab sync never see it */
 	const table = /\nconst LOOK = (\{[\s\S]*?\n\});\n/.exec(src);
 	const LOOK = new Function('THEME_KEY', 'LOGIN_KEY', 'BACKDROP_KEY', 'return ' + table[1])('vantage.theme', 'vantage.login', 'vantage.backdrop.v1');
-	assert.deepEqual(Object.keys(LOOK), [ 'theme', 'login', 'backdrop', 'power', 'unfocused', 'brand', 'units' ]);
+	assert.deepEqual(Object.keys(LOOK), [ 'theme', 'login', 'backdrop', 'power', 'unfocused', 'brand', 'units', 'rates', 'text' ]);
 	assert.doesNotMatch(JSON.stringify(LOOK), /update/);
 	const setPref = src.slice(src.indexOf('\tsetUpdatePref(pref) {'), src.indexOf('\tupdateGroup() {'));
 	assert.doesNotMatch(setPref, /setLook|lookWrite|callLook|LOOK_SYNC/);
@@ -1328,6 +1580,33 @@ test('daily update check: this browser\'s alone: never saved for every browser, 
 	for (const f of [ 'ucode/template/themes/vantage/header.ut', 'ucode/template/themes/vantage/sysauth.ut', 'ucode/template/themes/vantage/footer.ut', 'htdocs/luci-static/vantage/login.js', 'root/etc/config/vantage_theme',
 		'root/usr/share/rpcd/acl.d/luci-theme-vantage.json', 'root/etc/uci-defaults/30_luci-theme-vantage' ])
 		assert.doesNotMatch(fs.readFileSync(path.join(T, f), 'utf8'), /update/i, f);
+});
+
+/* Client rates (#178): 5 s first, what goes faster said under it, a pick
+   saved for every browser where the login may and set on the page at once */
+test('Appearance: Client rates: every 5 s unless picked, what is faster said, saved like the others', async () => {
+	const b = updateBrowser();
+	const p = await b.page('yes');
+	const set = p.shell.ratesGroup();
+	assert.equal(set.children[0].textContent, 'Client rates');
+	assert.deepEqual(set.all().filter(e => e.tagName === 'INPUT').map(e => [ e.attrs.type, e.attrs.name, e.attrs.value ]), [ [ 'radio', 'vt-rates', '5' ], [ 'radio', 'vt-rates', '2' ] ], '5 s comes first');
+	assert.deepEqual(set.all().filter(e => e.tagName === 'SPAN').map(e => e.textContent), [ 'Every 5 s', 'Every 2 s' ]);
+	const help = set.all().find(e => e.tagName === 'P');
+	assert.match(help.textContent, /^Every 2 s for this router's Wi-Fi clients and hosts alone on a port; per-device traffic reads every 2 s where it can\. Other rates as often as their source reads them\. Low-power router turns it off\.$/);
+	assert.equal(set.getAttribute('aria-describedby'), help.getAttribute('id'), 'the help belongs to the group');
+	assert.equal(p.shell.ratesPref(), '5', 'nothing picked: 5 s');
+	const two = set.all().find(e => e.tagName === 'INPUT' && e.attrs.value === '2');
+	two.checked = true;
+	two.fire('change');
+	assert.equal(p.shell.root.getAttribute('data-vt-rates'), '2', 'on the page at once');
+	await b.settle();
+	assert.deepEqual(b.saved.map(c => c.slice(0, 3)), [ [ 'uci', 'revert', 'vantage_theme' ], [ 'uci', 'set', 'vantage_theme' ], [ 'uci', 'commit', 'vantage_theme' ] ]);
+	assert.deepEqual(b.saved[1][4], { rates: '2' }, 'that pick alone');
+	assert.equal(p.shell.root.getAttribute('data-vt-look-rates'), '2', 'the router\'s now');
+	/* a value of no known form, from the router or this browser, is the default */
+	const q = await updateBrowser({ 'vantage.rates': '1' }).page('no');
+	q.shell.root.setAttribute('data-vt-look-rates', '0.5');
+	assert.equal(q.shell.ratesPref(), '5');
 });
 
 /* the theme's clock: a pulse CSS cancelled since the last step (the dot's
@@ -1394,6 +1673,34 @@ test('translated column titles: the columns the English rule keeps on one line t
 	assert.match(scan, /if \(cell\._vtNowrap\) cell\.classList\.add\('vt-nowrap'\);/);
 	/* LuCI's own catalogue translates them: no literal _('...') of these titles in the theme */
 	for (const t of list) assert.ok(!src.includes("_('" + t + "')"), t + ' stays out of the theme catalogue');
+});
+
+/* #206: vantage.css keeps a table's header under the top bar (--stick-top);
+   in a box that scrolls on its own that offset is counted from the box's
+   top and the header covered the first rows */
+test('a table in a scroller of its own is told from a table in the page (#206)', () => {
+	const start = src.indexOf('function ownScroller(');
+	const ownScroller = new Function(src.slice(start, src.indexOf('\n}\n', start) + 3) + '\nreturn ownScroller;')();
+	const node = (overflowX, overflowY, parentElement) => ({ s: { overflowX, overflowY }, parentElement: parentElement || null });
+	const styleOf = n => n.s;
+	const main = node('visible', 'visible'), section = node('visible', 'visible', main);
+	const table = p => node('visible', 'visible', p);
+	assert.equal(ownScroller(table(section), main, styleOf), false, 'in the page');
+	assert.equal(ownScroller(table(node('auto', 'auto', section)), main, styleOf), true, 'an app\'s list with a height');
+	assert.equal(ownScroller(table(node('auto', 'visible', section)), main, styleOf), true, 'a sideways scroller');
+	assert.equal(ownScroller(table(node('visible', 'visible', node('visible', 'scroll', section))), main, styleOf), true, 'further up');
+	assert.equal(ownScroller(table(node('hidden', 'hidden', section)), main, styleOf), true, 'a box that cuts what it holds places the header too');
+	assert.equal(ownScroller(node('auto', 'visible', section), main, styleOf), true, 'the table scrolls itself');
+	assert.equal(ownScroller(table(node('clip', 'clip', section)), main, styleOf), false, 'clip makes no scroller');
+	/* the page's own scroller is not one: nothing from the content's root up is asked */
+	const asked = [], root = node('hidden', 'auto');
+	assert.equal(ownScroller(table(node('visible', 'visible', root)), root, n => { asked.push(n); return n.s; }), false);
+	assert.ok(asked.length === 2 && !asked.includes(root));
+	/* the scan marks a table when it comes, and all of them again after a resize */
+	const scan = src.slice(src.indexOf('\tsetupNumerals() {'), src.indexOf('\t/* --------------------------------------------------------- tooltips */'));
+	assert.match(scan, /if \(t\._vtOwn !== undefined && !again\) return;\n\t\t\tt\._vtOwn = ownScroller\(t, main, el => window\.getComputedStyle\(el\)\);/);
+	assert.match(scan, /const scan = \(\) => \{\n\t\t\tqueued = false;\n\t\t\town\(false\);/);
+	assert.match(scan, /window\.addEventListener\('resize', \(\) => \{[\s\S]*?own\(true\);/);
 });
 
 /* The tab's title (1.1): while the dashboard says something needs
@@ -1547,7 +1854,7 @@ test('daily update check: setupTheme applies what is kept, and another tab\'s st
 	const proto = new Function('baseclass', 'ui', 'rpc', 'host', 'E', 'L', '_', 'document', 'window', 'localStorage', src)(
 		{ extend: x => x }, {}, { declare: () => () => Promise.resolve({}) }, {}, () => ({}), {}, t => t, document, window, localStorage);
 	const shell = Object.assign(Object.create(proto), { root: { getAttribute: () => null, setAttribute() {} } });
-	for (const k of [ 'applyTheme', 'applyBackdrop', 'applyPower', 'applyUnfocused', 'applyUnits', 'applyBrand' ]) shell[k] = () => {};
+	for (const k of [ 'applyTheme', 'applyBackdrop', 'applyPower', 'applyUnfocused', 'applyUnits', 'applyBrand', 'applyText' ]) shell[k] = () => {};
 	shell.setupTheme();
 	assert.ok(gear.hasAttribute('data-vt-update'), 'applied with the theme, at page load');
 	delete store['vantage.update.auto'];
@@ -1587,4 +1894,43 @@ test('daily update check: a page left open, or loaded out of view, checks when i
 	const l = await login.page();
 	await l.show(false); await l.show(true);
 	assert.equal(login.asked.length, 0);
+});
+
+test('scripts: no regular expression looks behind (Safari before 16.4 cannot read a file that has one)', () => {
+	/* docs/INSTALL.md names Safari 16.2 as the oldest: one lookbehind and
+	   the whole file is a syntax error there, the menu with it. Every
+	   packaged script and the theme's templates (their inline scripts);
+	   the two characters are refused in a comment too */
+	const root = path.join(__dirname, '..');
+	const files = [];
+	const walk = (dir, ext) => {
+		for (const e of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+			if (e.isDirectory()) walk(dir + '/' + e.name, ext);
+			else if (ext.test(e.name)) files.push(dir + '/' + e.name);
+		}
+	};
+	for (const pkg of fs.readdirSync(root).filter(d => /^luci-(theme|app)-vantage/.test(d) && fs.existsSync(path.join(root, d, 'htdocs'))))
+		walk(pkg + '/htdocs', /\.js$/);
+	walk('luci-theme-vantage/ucode/template', /\.ut$/);
+	assert.ok(files.length >= 13 && files.includes('luci-theme-vantage/htdocs/luci-static/resources/menu-vantage.js') &&
+		files.includes('luci-theme-vantage/ucode/template/themes/vantage/sysauth.ut'));
+	for (const f of files)
+		assert.doesNotMatch(fs.readFileSync(path.join(root, f), 'utf8'), /\(\?<[=!]/, f);
+});
+
+test('technical(): a cell of addresses, counters, rates or durations, units and all', () => {
+	/* the pattern takes the character before a unit with it (no
+	   lookbehind) and technical() puts it back */
+	const start = src.indexOf('const UNITS = '), end = src.indexOf('\n}\n', src.indexOf('function technical(text) {')) + 3;
+	assert.ok(start > 0 && end > start);
+	const code = src.slice(start, end);
+	assert.match(code, /^const UNITS = \/\(\^\|\[\^A-Za-z\]\)\(\?:/);
+	assert.ok(code.includes("\tconst rest = t.replace(UNITS, '$1');\n"));
+	const technical = new Function(code + '\nreturn technical;')();
+	for (const yes of [ '10 dBm', '-80 dBm', '12.5 Mbit/s', '1.2 MiB/s', '866.7 Mbit/s, 80 MHz', '5 GHz', '20 MHz', '1d 2h 3m 4s', '5m3s', '5ms', '15 ms',
+		'MCS 11 NSS 2', 'HE80', '3 pkts', '1024 bytes', '00:00:5e:00:53:01', '192.0.2.1/24', '2001:db8::1', '0x1f', '100%', '5 s 3 ms', '40 kB', '7 min' ])
+		assert.equal(technical(yes), true, yes);
+	/* a unit's letters inside a word are no unit, and words are no numbers */
+	for (const no of [ 'eth0', 'phy0-ap0', 'Harbor 5', '5 dBmx', 'ms', '', 'abc', 'Channel 36', 'WPA3', '5 seconds', 'x'.repeat(121) + '1' ])
+		assert.equal(technical(no), false, no);
 });

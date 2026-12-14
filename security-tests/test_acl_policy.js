@@ -10,9 +10,9 @@
  * - exactly three groups: `luci-app-vantage` (read-only),
  *   `luci-app-vantage-rdns` (optional: network.rrdns lookup, which lets
  *   the holder point the device's DNS queries at any server and port) and
- *   `luci-app-vantage-names` (station aliases, and stations whose weak
- *   signal stays out of the warnings, through the app's own rpcd plugin
- *   methods luci.vantage set_alias and set_quiet);
+ *   `luci-app-vantage-names` (station aliases, port names, and stations
+ *   whose weak signal stays out of the warnings, through the app's own
+ *   rpcd plugin methods luci.vantage set_alias, set_port and set_quiet);
  * - the read group grants exactly the allowlisted ubus methods below, no
  *   write section, no `*` object or method, no method glob; the one object
  *   glob is `hostapd.*`, because hostapd's ubus objects are named per
@@ -27,22 +27,30 @@
  *   remove, list or stat, no cgi-io;
  * - uci is readable for `vantage` only and writable by nobody: no uci
  *   add/set/delete/commit/... method and no `uci` write list in any group;
- *   the only grants beyond reads are luci.vantage set_alias and set_quiet;
+ *   the only grants beyond reads are luci.vantage set_alias, set_port
+ *   (#196) and set_quiet;
  * - the plugin (root/usr/share/rpcd/ucode/luci.vantage) registers exactly
  *   the luci.vantage methods the ACL grants, opens config `vantage`, and
  *   only loads and walks config `wireless` (luci.vantage wireless without
- *   netifd's network.wireless object; same reduced reply, no keys) and
+ *   netifd's network.wireless object; same reduced reply, no keys;
+ *   luci.vantage stations, for whether an interface's radio is a
+ *   qcawificfg80211 one) and
  *   the switch_vlan sections of config `network`, reading their device,
  *   vlan, vid and ports only (luci.vantage wired, behind a switch), and
  *   imports nothing but uci, ubus, fs's lsdir and readfile, which it
  *   calls on paths under /sys/class/thermal (luci.vantage thermal), on
  *   the bridges' brforward and on /etc/board.json only, fs's access, on
- *   an interface's phy80211 link only, rtnl for one read-only dump of the
- *   bridge forwarding database (luci.vantage wired) and one route lookup
- *   a family, IPv4 and IPv6, of a documentation address (luci.vantage
- *   routes), and nl80211 for two read-only dumps: the channel survey of
+ *   an interface's phy80211 link and on whether a device has a brforward
+ *   (is a bridge) only, each at its own place, rtnl for one read-only dump of the bridge
+ *   forwarding database and one of each family's neighbours, IPv4 and
+ *   IPv6 (luci.vantage wired; the second for the hosts on a network
+ *   without a bridge, #178) and one route lookup a family, IPv4 and
+ *   IPv6, of a documentation address (luci.vantage routes), and nl80211 for two read-only dumps: the channel survey of
  *   an interface (luci.vantage survey) and the list of the wireless
- *   interfaces (luci.vantage wireless, #164); no other file access, no other
+ *   interfaces (luci.vantage wireless, #164), and for one read-only
+ *   station request (GET_STATION without a dump) of the interface and
+ *   station asked about (luci.vantage stations, for the qcawificfg80211
+ *   driver, which answers no station dump); no other file access, no other
  *   netlink request, no process execution, and no module, cursor or
  *   connection passed on under another name; altered copies of the
  *   plugin check that these rules catch each breach;
@@ -50,7 +58,7 @@
  *   granted, and every grant is used by a declare (no stale privilege);
  *   `session access` is the only call left to the platform (rpcd grants it
  *   to every session through its `unauthenticated` group);
- * - four declared calls are granted by no group of the dashboard, each
+ * - five declared calls are granted by no group of the dashboard, each
  *   by another package's own group: the add-on's `vantage.collector
  *   report` (below), luci-app-vantage-traffic's `luci.vantage.traffic
  *   hosts` (below; declared once without parameters, called only after
@@ -58,14 +66,21 @@
  *   `luci.wireguard getWgInstances`
  *   (luci-proto-wireguard's rpcd plugin, the call of its status page:
  *   the WireGuard interfaces and their peers, without private or
- *   preshared keys; it takes no argument and writes nothing), and the
+ *   preshared keys; it takes no argument and writes nothing), LuCI's
+ *   `luci.upnp get_status` (luci-app-upnp's rpcd plugin, the call of its
+ *   status page: the port maps miniupnpd made for clients; it takes no
+ *   argument and writes nothing, #185), and the
  *   provider tiles' `vantage.tile.<id> status` (#129: another package's
  *   data for a tile the dashboard draws itself). LuCI's group
  *   luci-proto-wireguard grants the WireGuard call to read, so only a
  *   login that holds that group is answered; the dashboard's ACL says
  *   nothing of the object. It is declared once, in the dashboard, in one
  *   exact form without parameters, and called without arguments; the
- *   object's other methods, which make keys, are declared nowhere;
+ *   object's other methods, which make keys, are declared nowhere. The
+ *   UPnP call likewise, granted by LuCI's group luci-app-upnp and made
+ *   only where LuCI's menu lets this login open the UPnP page, which
+ *   asks for that group: its other method, delete_rule, which removes a
+ *   map and restarts the daemon, is declared nowhere;
  * - the provider tiles' call is the one other dynamic declare: in the
  *   dashboard, in one exact helper (TILE_HELPER) whose object is the
  *   fixed prefix `vantage.tile.` and an id of a-z only, checked by the
@@ -190,14 +205,46 @@
  *   cursor and fs's chmod, lstat, mkdir, open, readfile, rename and
  *   writefile only; it opens /proc/net/nf_conntrack to read it line by
  *   line, reads the accounting switch (bounded), makes one read-only
- *   neighbour dump each for IPv4 and IPv6 and reads one uci option, the
- *   theme's vantage_theme.appearance.power; it writes only its state in
+ *   neighbour dump each for IPv4 and IPv6 and reads two uci options, the
+ *   theme's vantage_theme.appearance.power and .rates (Low-power router
+ *   and Client rates, #178: the window a read serves); it writes only its state in
  *   /var/run/vantage-traffic, a directory it makes 0700 and refuses when
  *   others may enter it, through files written 0600 beside the ones they
  *   replace (state.json, answer.json; a lock file), reads back only those
  *   (bounded), runs nothing, and its answer holds MACs and counts, never
  *   an address; altered copies of it check that these rules catch each
  *   breach.
+ *
+ * luci-app-vantage-tailscale, the opt-in Tailscale tile (#188;
+ * VANTAGE_TAILSCALE_PKG: another copy of it):
+ *
+ * - one group, `vantage-tile-tailnet` (a provider's, docs/TILES.md):
+ *   vantage.tile.tailnet status to read and nothing else, no write
+ *   section; no group of the dashboard or the other add-ons grants it;
+ * - the service runs as root, procd's default, which may publish its
+ *   object without a rule of ubusd's: the package brings no such rule
+ *   (/usr/share/acl.d, which would let another account publish the
+ *   object in its place while the service is down, and be handed the
+ *   viewers' sessions), its init script names no user, and nothing of
+ *   it signals ubusd (a second read of ubusd's rules, which a hangup
+ *   makes, works from freed memory in OpenWrt 24.10 and 25.12); its
+ *   removal sends rpcd alone a hangup, to let go of the group. As root
+ *   it could change Tailscale over its socket: what keeps it to the one
+ *   read is the code below, with nothing a caller sends reaching the
+ *   socket;
+ * - the service (/usr/libexec/vantage/tailnet) imports uloop, ubus's
+ *   connect and the module alone, publishes that one object with its one
+ *   method, which takes nothing (rpcd's session is named and never
+ *   read), answers the module's tile of one read, keeps nothing else, and
+ *   starts, reads and writes nothing;
+ * - the module (vantage.tailnet) imports the socket module alone, opens
+ *   one AF_UNIX stream socket to tailscaled's own path, sends one
+ *   request, `GET /localapi/v0/status` (no body, no Origin or Referer),
+ *   within a time budget and a size cap, both pinned; every line that
+ *   reads a field of tailscaled's status is pinned, those fields are the
+ *   tile's (never AuthURL, keys, endpoints, owners), and nothing is read
+ *   by a computed name but its own tables; altered copies of both check
+ *   that these rules catch each breach.
  */
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -226,7 +273,9 @@ const READ_UBUS = {
 	'luci-rpc': [ 'getHostHints' ],
 	/* LuCI's own: swconfig dev <switch> show, the switch name quoted */
 	'luci': [ 'getSwconfigPortState' ],
-	'luci.vantage': [ 'routes', 'survey', 'thermal', 'wired', 'wireless' ],
+	/* stations: a qcawificfg80211 radio's station counters, one
+	   GET_STATION a station (its driver answers no station dump) */
+	'luci.vantage': [ 'routes', 'stations', 'survey', 'thermal', 'wired', 'wireless' ],
 	/* the app's executable plugin: a DSA switch chip's own byte counters,
 	   ethtool -S on each of the device's DSA ports (#156; PORTS_* below) */
 	'luci.vantage.ports': [ 'counters' ],
@@ -259,7 +308,7 @@ const TRAFFIC_PROBE = "\t\t\t\tL.resolveDefault(ui.menu.load(), null),\n" +
 	"\t\t\t\t/* per-device traffic is a package and a group of its own: without either, no call (takeTraffic) */\n" +
 	"\t\t\t\tL.resolveDefault(callAccess('access-group', 'luci-app-vantage-traffic', 'read'), false)\n\t\t\t]);\n\t\t}).then(function(r) {\n";
 const TRAFFIC_ASK = "\t\tif (slow && this.canTraffic && !this.trafficCall && !(now < this.trafficNext))\n" +
-	"\t\t\tthis.trafficCall = callTraffic().then(null, function(e) { return self.trafficFailed(e); }).then(function(v) { self.trafficGot = v; self.trafficCall = null; });\n";
+	"\t\t\tthis.trafficCall = callTraffic().then(null, function(e) { return self.trafficFailed(e); }).then(function(v) { self.trafficGot = v; self.trafficCall = null; self.trafficCame(); });\n";
 /* And LuCI's own WireGuard status (luci-proto-wireguard's rpcd plugin):
    `wg show all dump` by interface, each with its peers (name, public key,
    endpoint, allowed IPs, last handshake, byte counters, keepalive); the
@@ -272,7 +321,20 @@ const TRAFFIC_ASK = "\t\tif (slow && this.canTraffic && !this.trafficCall && !(n
    or take private keys. */
 const WIREGUARD_CALL = 'luci.wireguard getWgInstances';
 const WIREGUARD_GROUP = 'luci-proto-wireguard';
-const WIREGUARD_DECLARE = "var callWireguard = rpc.declare({ object: 'luci.wireguard', method: 'getWgInstances', expect: { '': {} }, reject: true });";
+const WIREGUARD_DECLARE = "var callWireguard = rpc.declare({ object: 'luci.wireguard', method: 'getWgInstances', expect: { '': {} }, reject: true, nobatch: true });";
+/* And LuCI's own UPnP status (luci-app-upnp's rpcd plugin, #185): the
+   port maps miniupnpd made for clients, as nft (or iptables) lists them,
+   with their lease file's descriptions and ends and a host hint's name;
+   the plugin takes no argument and writes nothing. No group of the
+   dashboard grants it: LuCI's group for it does (UPNP_GROUP, read), so
+   the call fails for a login without that group, and where the package
+   is not installed. This one method only, declared in this one form, a
+   request of its own (the plugin runs nft inside rpcd: no poll waits on
+   it): the object's other, delete_rule, removes a map and restarts
+   miniupnpd. */
+const UPNP_CALL = 'luci.upnp get_status';
+const UPNP_GROUP = 'luci-app-upnp';
+const UPNP_DECLARE = "var callUpnp = rpc.declare({ object: 'luci.upnp', method: 'get_status', expect: { '': {} }, reject: true, nobatch: true });";
 /* And the provider tiles (#129): another package's ubus object
    vantage.tile.<id>, its method status, which takes nothing and answers
    data the dashboard checks and draws as text. No group of the dashboard
@@ -308,7 +370,7 @@ const TILE_ASK_HEAD = TILE_ASK_DEF + "\n\t\tvar self = this, ts = this.tileState
 	"\t\tif (s.answered && this.tileHidden(id)) return null;\n\t\tvar asked = Date.now();\n" + TILE_ASK;
 const READ_FILES = { '/proc/stat': [ 'read' ] };
 const RDNS_UBUS = { 'network.rrdns': [ 'lookup' ] };
-const WRITE_UBUS = { 'luci.vantage': [ 'set_alias', 'set_quiet' ] };
+const WRITE_UBUS = { 'luci.vantage': [ 'set_alias', 'set_port', 'set_quiet' ] };
 const OBJECT_GLOBS = new Set([ 'hostapd.*' ]);
 const UCI_WRITE = /^(add|set|delete|commit|rename|order|apply|confirm|rollback|revert|changes)$/;
 /* calls the platform grants to every session (rpcd acl.d/unauthenticated.json) */
@@ -412,6 +474,23 @@ function wireguardProblems(srcs) {
 	if (declares !== 1) out.push(`${declares} declares of luci.wireguard`);
 	return out;
 }
+/* LuCI's UPnP status in `srcs`, as wireguardProblems: one declare of the
+   object, in the dashboard, exactly UPNP_DECLARE, and no call that
+   passes an argument. */
+function upnpProblems(srcs) {
+	const out = [];
+	let declares = 0;
+	for (const { file, text } of srcs) {
+		for (const m of text.matchAll(/^.*\bobject\s*:\s*['"]luci\.upnp\b.*$/gm)) {
+			declares++;
+			if (!file.endsWith('view/vantage/overview.js') || m[0] !== UPNP_DECLARE) out.push(`${file}: ${m[0].trim()}`);
+		}
+		for (const m of text.matchAll(/\bcallUpnp\b\s*\(([^)]*)\)/g))
+			if (m[1].trim() !== '') out.push(`${file}: callUpnp(${m[1]})`);
+	}
+	if (declares !== 1) out.push(`${declares} declares of luci.upnp`);
+	return out;
+}
 
 test('exactly the three groups', () => {
 	assert.deepEqual(Object.keys(acl).sort(), [ READ_GROUP, RDNS_GROUP, WRITE_GROUP ].sort());
@@ -452,14 +531,14 @@ test('rdns group: network.rrdns lookup only, described honestly', () => {
 	assert.match(g.description, /any DNS server and port/);
 });
 
-test('names group: luci.vantage set_alias and set_quiet, uci read on vantage, no uci write', () => {
+test('names group: luci.vantage set_alias, set_port and set_quiet, uci read on vantage, no uci write', () => {
 	const g = acl[WRITE_GROUP];
 	assert.deepEqual(Object.keys(g).sort(), [ 'description', 'read', 'write' ]);
 	assert.deepEqual(g.read, { ubus: { uci: [ 'get' ] }, uci: [ 'vantage' ] });
 	assert.deepEqual(g.write, { ubus: WRITE_UBUS });
 });
 
-test('no uci write grant in the app; its only non-read grants are the plugin\'s set_alias and set_quiet', () => {
+test('no uci write grant in the app; its only non-read grants are the plugin\'s set_alias, set_port and set_quiet', () => {
 	const extra = [];
 	for (const [ name, g ] of Object.entries(acl)) {
 		for (const kind of [ 'read', 'write' ]) {
@@ -473,7 +552,7 @@ test('no uci write grant in the app; its only non-read grants are the plugin\'s 
 			if (kind === 'write') assert.equal(sec.file, undefined, `${name}: file write list`);
 		}
 	}
-	assert.deepEqual(extra, [ 'luci.vantage set_alias', 'luci.vantage set_quiet' ]);
+	assert.deepEqual(extra, [ 'luci.vantage set_alias', 'luci.vantage set_port', 'luci.vantage set_quiet' ]);
 });
 
 test('the plugin registers exactly the granted luci.vantage methods, writes config vantage only, reads wireless', () => {
@@ -486,10 +565,11 @@ test('the plugin registers exactly the granted luci.vantage methods, writes conf
 	for (const g of Object.values(acl)) for (const kind of [ 'read', 'write' ])
 		for (const m of ((g[kind] || {}).ubus || {})[PLUGIN_OBJECT] || []) granted.add(m);
 	assert.deepEqual(methods, [ ...granted ].sort());
-	assert.deepEqual(methods, [ 'routes', 'set_alias', 'set_quiet', 'survey', 'thermal', 'wired', 'wireless' ]);
+	assert.deepEqual(methods, [ 'routes', 'set_alias', 'set_port', 'set_quiet', 'stations', 'survey', 'thermal', 'wired', 'wireless' ]);
 	assert.ok(pairs(acl[READ_GROUP].read.ubus).has(PLUGIN_OBJECT + ' wireless'));
 	assert.ok(pairs(acl[READ_GROUP].read.ubus).has(PLUGIN_OBJECT + ' thermal'));
 	assert.ok(pairs(acl[WRITE_GROUP].write.ubus).has(PLUGIN_OBJECT + ' set_alias'));
+	assert.ok(pairs(acl[WRITE_GROUP].write.ubus).has(PLUGIN_OBJECT + ' set_port'));
 	assert.ok(pairs(acl[WRITE_GROUP].write.ubus).has(PLUGIN_OBJECT + ' set_quiet'));
 
 	checkPluginSource(plugin);
@@ -517,38 +597,80 @@ function checkPluginSource(src) {
 	assert.doesNotMatch(src, /(^|[^.\w])call\s*\(/m, 'the call() builtin is banned in the plugin');
 	/* fs: only the thermal zones under /sys/class/thermal, the
 	   bridges' forwarding counts (brforward) under /sys/class/net, the
-	   board description, and whether an interface has a phy80211 link
-	   (access) */
+	   board description, whether a device has a phy80211 link or a
+	   brforward of its own (access: a Wi-Fi interface, a bridge), and of
+	   the names' own config: its file's text, compared and never passed
+	   on (whether someone wrote it between a change's read and its
+	   commit), and whether its override is there (access) */
 	assert.match(src, /^const THERMAL = '\/sys\/class\/thermal';$/m);
 	assert.match(src, /^const NET = '\/sys\/class\/net';$/m);
 	assert.match(src, /^const BOARD = '\/etc\/board\.json';$/m);
 	const fsCalls = [ ...src.matchAll(/\b(lsdir|readfile|access)\(([^,)]*)/g) ].map(m => m[1] + '(' + m[2]);
 	assert.ok(fsCalls.length >= 6, 'found the fs calls');
-	for (const c of fsCalls) assert.match(c, /^(lsdir\(THERMAL$|readfile\(THERMAL \+ '\/' \+ n \+ '\/(temp|type)'|lsdir\(NET$|readfile\(NET \+ '\/' \+ n \+ '\/brforward'|readfile\(BOARD|access\(NET \+ '\/' \+ dev \+ '\/phy80211')$/, c);
-	assert.equal([ ...src.matchAll(/\baccess\b/g) ].length, 2, `"access" may appear only on its import and the phy80211 check${REWORD}`);
+	for (const c of fsCalls) assert.match(c, /^(lsdir\(THERMAL$|readfile\(THERMAL \+ '\/' \+ n \+ '\/(temp|type)'|lsdir\(NET$|readfile\(NET \+ '\/' \+ n \+ '\/brforward'|readfile\(BOARD|readfile\(CONFIG_FILE|access\(CONFIG_OVERRIDE|access\(NET \+ '\/' \+ dev \+ '\/phy80211'|access\(NET \+ '\/' \+ d \+ '\/(brforward|phy80211)')$/, c);
+	/* each check at its own place: the override's in write_names(), before any change of the names; the
+	   neighbours' two in plain_dev(), which only neighbours() calls, on a
+	   device's name and the name before its first dot, and the one of cfg80211_dev(), which the survey and
+	   the stations call for the interface asked about before anything else */
+	assert.deepEqual([ ...src.matchAll(/^.*\baccess\b.*$/gm) ].map(m => m[0].trim()), [
+		'import { access, lsdir, readfile } from \'fs\';',
+		'if (access(CONFIG_OVERRIDE))',
+		"return !access(NET + '/' + d + '/brforward') && !access(NET + '/' + d + '/phy80211');",
+		"return netdev(dev) && dev != '.' && dev != '..' && access(NET + '/' + dev + '/phy80211');"
+	], `"access" may appear only on its import, in write_names(), in plain_dev() and in cfg80211_dev()${REWORD}`);
+	assert.deepEqual([ ...src.matchAll(/^.*\bcfg80211_dev\b.*$/gm) ].map(m => m[0].trim()).filter(l => !l.startsWith('//')), [
+		'function cfg80211_dev(dev) {',
+		'if (!cfg80211_dev(dev))',
+		"if (!cfg80211_dev(dev) || type(macs) != 'array')"
+	], `"cfg80211_dev" may appear only on its definition and as the first check of survey() and stations()${REWORD}`);
+	assert.ok(src.includes("\nfunction cfg80211_dev(dev) {\n\treturn netdev(dev) && dev != '.' && dev != '..' && access(NET + '/' + dev + '/phy80211');\n}\n"), 'cfg80211_dev() is its one line, whole');
+	assert.deepEqual([ ...src.matchAll(/^.*\bplain_dev\b.*$/gm) ].map(m => m[0].trim()), [
+		'function plain_dev(d) {',
+		"plain[dev] = plain_dev(dev) && plain_dev(split(dev, '.')[0]);"
+	], `"plain_dev" may appear only on its definition and its one call${REWORD}`);
+	assert.ok(src.includes("\nfunction plain_dev(d) {\n\treturn !access(NET + '/' + d + '/brforward') && !access(NET + '/' + d + '/phy80211');\n}\n"), 'plain_dev() is its one line, whole');
 	/* each path constant only in its definition and those calls, so no
 	   `let BOARD = ...` can shadow one; board.json read up to BOARD_MAX */
-	for (const [ name, uses ] of [ [ 'THERMAL', 4 ], [ 'NET', 4 ], [ 'BOARD', 2 ] ])
+	for (const [ name, uses ] of [ [ 'THERMAL', 4 ], [ 'NET', 6 ], [ 'BOARD', 2 ] ])
 		assert.equal([ ...src.matchAll(new RegExp('\\b' + name + '\\b', 'g')) ].length, uses, `${name}: its definition and its ${uses - 1} fs calls${REWORD}`);
 	assert.match(src, /^const BOARD_MAX = 65536; /m);
 	assert.match(src, /\breadfile\(BOARD, BOARD_MAX\)/, 'board.json read with its bound');
 
 	/* uci: four cursors made without arguments, `uci` on CONFIG
-	   ('vantage', set_alias and set_quiet), `wl`, which only loads and
-	   walks WIRELESS ('wireless'), and `nw`, which only loads NETWORK
+	   ('vantage': store_name, for set_alias and set_port, and store_quiet, for set_quiet), which it loads by its
+	   path alone (CONFIG_FILE: libuci keeps no staged changes for a config loaded so; by its name it
+	   reads in what others staged, and a commit writes that too) and never reverts (a revert drops
+	   every change staged for the config, whoever staged it), `wl`, which only loads
+	   WIRELESS ('wireless') and walks its qcawifi (whether Wi-Fi DS is
+	   turned off, for stations), wifi-device and wifi-iface sections, and `nw`, which only loads NETWORK
 	   ('network') and walks its switch_vlan sections; every other mention
 	   of these names is one of those calls */
 	assert.deepEqual([ ...src.matchAll(/^.*\bcursor\b.*$/gm) ].map(m => m[0].trim()), [ 'import { cursor } from \'uci\';', 'let wl = cursor();', 'let uci = cursor();', 'let uci = cursor();', 'let nw = cursor();' ],
 		`"cursor" may appear only on its import and the four cursor() lines${REWORD}`);
-	const body = src.replace(/^.*\bcursor\b.*$/gm, '');
+	/* the names' file: read as text before its load and again before its commit, by store_name and by
+	   store_quiet, and nowhere else. Its override: a path in libuci's own directory of them, which holds
+	   the word; that one line, whole, and the one check */
+	const OVERRIDE = "const CONFIG_OVERRIDE = '/var/run/uci/vantage';";
+	assert.equal(src.split('\n').filter(l => l === OVERRIDE).length, 1, 'the override\'s path');
+	assert.deepEqual([ ...src.matchAll(/^.*\bCONFIG_OVERRIDE\b.*$/gm) ].map(m => m[0].trim()), [ OVERRIDE, 'if (access(CONFIG_OVERRIDE))' ], `CONFIG_OVERRIDE: its definition and its check${REWORD}`);
+	const body = src.replace(/^.*\bcursor\b.*$/gm, '').replace(OVERRIDE, '');
 	assert.match(src, /^const CONFIG = 'vantage';$/m);
+	assert.match(src, /^const CONFIG_FILE = '\/etc\/config\/vantage';$/m);
+	const once = [ 'let text = readfile(CONFIG_FILE);', 'if (!uci.load(CONFIG_FILE))', 'if (readfile(CONFIG_FILE) != text)' ];
+	assert.deepEqual([ ...src.matchAll(/^.*\bCONFIG_FILE\b.*$/gm) ].map(m => m[0].trim()), [ "const CONFIG_FILE = '/etc/config/vantage';" ].concat(once, once),
+		`CONFIG_FILE: its definition, and twice its read, its load and its second read${REWORD}`);
+	assert.deepEqual([ ...src.matchAll(/^.*\btext\b.*$/gm) ].map(m => m[0].trim()).filter(l => !l.startsWith('//')), [ once[0], once[2], once[0], once[2] ], `"text" is the names' file as read, compared and nothing else${REWORD}`);
 	const calls = [ ...body.matchAll(/\buci\b(?:\.(\w+)\(([^,)]*))?/g) ];
 	assert.ok(calls.length >= 5, 'found the uci calls');
-	for (const m of calls) assert.equal(m[2], 'CONFIG', `"${m[0]}": "uci" may appear only as uci.<method>(CONFIG, ...)${REWORD}`);
+	for (const m of calls) assert.equal(m[2], (m[1] === 'load') ? 'CONFIG_FILE' : 'CONFIG', `"${m[0]}": "uci" may appear only as uci.load(CONFIG_FILE) and uci.<method>(CONFIG, ...)${REWORD}`);
+	/* a new section is set under a name of the plugin's making (section_id): the name libuci makes up for an added one can be a section's that is there, whose options the new one's would replace */
+	assert.deepEqual([ ...new Set(calls.map(m => m[1])) ].sort(), [ 'commit', 'delete', 'foreach', 'load', 'set' ], `the plugin's uci methods, and no add or revert${REWORD}`);
 	assert.match(src, /^const WIRELESS = 'wireless';/m);
-	assert.deepEqual([ ...body.matchAll(/\bwl\b(?:\.(\w+)\(([^,)]*))?/g) ].map(m => m[0]), [ 'wl.load(WIRELESS', 'wl.foreach(WIRELESS', 'wl.foreach(WIRELESS' ],
-		`"wl" may appear only as wl.load(WIRELESS) and two wl.foreach(WIRELESS, ...)${REWORD}`);
-	assert.equal([ ...src.matchAll(/\bWIRELESS\b/g) ].length, 4, 'WIRELESS: its definition and the three wl calls');
+	assert.deepEqual([ ...body.matchAll(/\bwl\b(?:\.(\w+)\(([^,)]*))?/g) ].map(m => m[0]), [ 'wl.load(WIRELESS', 'wl.foreach(WIRELESS', 'wl.foreach(WIRELESS', 'wl.foreach(WIRELESS' ],
+		`"wl" may appear only as wl.load(WIRELESS) and three wl.foreach(WIRELESS, ...)${REWORD}`);
+	assert.deepEqual([ ...body.matchAll(/\bwl\.foreach\(WIRELESS, '([^']*)'/g) ].map(m => m[1]), [ 'qcawifi', 'wifi-device', 'wifi-iface' ],
+		'the wireless config walked by section type: qcawifi, wifi-device and wifi-iface only');
+	assert.equal([ ...src.matchAll(/\bWIRELESS\b/g) ].length, 5, 'WIRELESS: its definition and the four wl calls');
 	assert.match(src, /^const NETWORK = 'network';/m);
 	assert.deepEqual([ ...body.matchAll(/\bnw\b(?:\.(\w+)\(([^)]*?)(?:, \(|\)))?/g) ].map(m => m[0]), [ 'nw.load(NETWORK)', 'nw.foreach(NETWORK, \'switch_vlan\', (' ],
 		`"nw" may appear only as nw.load(NETWORK) and nw.foreach(NETWORK, 'switch_vlan', ...)${REWORD}`);
@@ -566,13 +688,20 @@ function checkPluginSource(src) {
 		`"connect" may appear only on its import and the network.wireless status call${REWORD}`);
 	assert.equal([ ...src.matchAll(/\.\s*call\b/g) ].length, 1, 'one .call');
 
-	/* rtnl: two requests, the read-only dump of the bridge forwarding
-	   database and a route lookup (RTM_GETROUTE without a dump: the one
-	   route the kernel takes, never a write, as `ip route get`) of the two
-	   documentation addresses only; otherwise only constants are read */
+	/* rtnl: three requests, the read-only dump of the bridge forwarding
+	   database, the read-only dump of a family's neighbours, IPv4 and
+	   IPv6 (#178), and a route lookup (RTM_GETROUTE without a dump: the
+	   one route the kernel takes, never a write, as `ip route get`) of the
+	   two documentation addresses only; otherwise only constants are read */
 	const dump = 'let fdb = rtnl.request(rtnl.const.RTM_GETNEIGH, rtnl.const.NLM_F_DUMP, { family: rtnl.const.AF_BRIDGE });';
 	const lookup = 'let r = rtnl.request(rtnl.const.RTM_GETROUTE, 0, { family: q.family, dst: q.dst, flags: rtnl.const.RTM_F_FIB_MATCH });';
-	assert.deepEqual([ ...src.matchAll(/^.*\brtnl\.request\b.*$/gm) ].map(m => m[0].trim()), [ dump, lookup ], `"rtnl.request" may appear only as the dump and the lookup${REWORD}`);
+	const neigh = 'let dump = rtnl.request(rtnl.const.RTM_GETNEIGH, rtnl.const.NLM_F_DUMP, { family });';
+	assert.deepEqual([ ...src.matchAll(/^.*\brtnl\.request\b.*$/gm) ].map(m => m[0].trim()), [ dump, neigh, lookup ], `"rtnl.request" may appear only as the two dumps and the lookup${REWORD}`);
+	/* the neighbour dumps' family: the two of its loop, read by the request alone */
+	const nbs = /^function neighbours\(\) \{\n[\s\S]*?\n\}$/m.exec(src);
+	assert.ok(nbs, 'neighbours()');
+	assert.deepEqual([ ...nbs[0].matchAll(/^.*\bfamily\b.*$/gm) ].map(m => m[0].trim()), [ 'for (let family in [ rtnl.const.AF_INET, rtnl.const.AF_INET6 ]) {', neigh ],
+		`"family" may appear in neighbours() only on its loop and its dump${REWORD}`);
 	/* the lookup's family and address: the two literals, read, never assigned */
 	assert.deepEqual([ ...src.matchAll(/^.*\bq\b.*$/gm) ].map(m => m[0].trim()), [
 		'for (let q in [ { family: rtnl.const.AF_INET, dst: PROBE4 }, { family: rtnl.const.AF_INET6, dst: PROBE6 } ]) {',
@@ -585,20 +714,29 @@ function checkPluginSource(src) {
 		'const PROBE6 = \'2001:db8::1\';',
 		'for (let q in [ { family: rtnl.const.AF_INET, dst: PROBE4 }, { family: rtnl.const.AF_INET6, dst: PROBE6 } ]) {'
 	], `the looked-up addresses are the two documentation constants${REWORD}`);
-	const rest = src.replace(/^import \* as rtnl from 'rtnl';$/m, '').replace(dump, '').replace(lookup, '');
-	const CONSTS = [ 'NUD_PERMANENT', 'NUD_NOARP', 'NTF_SELF', 'AF_INET', 'AF_INET6', 'RT_TABLE_MAIN', 'RTN_UNICAST' ];
+	const rest = src.replace(/^import \* as rtnl from 'rtnl';$/m, '').replace(dump, '').replace(neigh, '').replace(lookup, '');
+	const CONSTS = [ 'NUD_PERMANENT', 'NUD_NOARP', 'NUD_REACHABLE', 'NUD_STALE', 'NUD_DELAY', 'NUD_PROBE', 'NTF_SELF', 'AF_INET', 'AF_INET6', 'RT_TABLE_MAIN', 'RTN_UNICAST' ];
 	for (const m of rest.matchAll(/\brtnl\b(?:\.const\.(\w+))?/g))
 		assert.ok(CONSTS.includes(m[1]), `"${m[0]}": "rtnl" may appear only as rtnl.const.${CONSTS.join(', ')}${REWORD}`);
 
-	/* nl80211: two requests, each a read-only dump (a GET with
-	   NLM_F_DUMP, never a SET, NEW, DEL or TRIGGER): the list of the
-	   wireless interfaces, asked without a message (#164: which of them
-	   hostapd made for a network's VLANs), and the channel survey of the
-	   one interface asked about; nothing else */
+	/* nl80211: three requests, each a GET (never a SET, NEW, DEL or
+	   TRIGGER: a DEL_STATION would disconnect the station): two
+	   read-only dumps, the list of the wireless interfaces, asked
+	   without a message (#164: which of them hostapd made for a
+	   network's VLANs), and the channel survey of the one interface
+	   asked about; and the counters of one station of that interface,
+	   without a dump; nothing else */
 	const ifaces = 'let res = nl80211.request(nl80211.const.NL80211_CMD_GET_INTERFACE, nl80211.const.NLM_F_DUMP);';
 	const survey = 'let res = nl80211.request(nl80211.const.NL80211_CMD_GET_SURVEY, nl80211.const.NLM_F_DUMP, { dev });';
-	assert.deepEqual([ ...src.matchAll(/^.*\bnl80211\b.*$/gm) ].map(m => m[0].trim()), [ 'import * as nl80211 from \'nl80211\';', ifaces, survey ],
-		`"nl80211" may appear only on its import, the interface dump and the survey dump${REWORD}`);
+	const station = 'let res = nl80211.request(nl80211.const.NL80211_CMD_GET_STATION, 0, { dev, mac });';
+	assert.deepEqual([ ...src.matchAll(/^.*\bnl80211\b.*$/gm) ].map(m => m[0].trim()), [ 'import * as nl80211 from \'nl80211\';', ifaces, survey, station ],
+		`"nl80211" may appear only on its import, the interface dump, the survey dump and the station request${REWORD}`);
+	/* the station asked about: the MAC norm_mac() made of one in the
+	   list, on the interface checked; neither is given another value */
+	const sta = /^function stations\(dev, macs\) \{\n[\s\S]*?\n\}$/m.exec(src);
+	assert.ok(sta && sta[0].includes(station), 'stations() makes the station request');
+	assert.deepEqual([ ...sta[0].matchAll(/^.*\b(mac|dev)\s*=(?!=).*$/gm) ].map(m => m[0].trim()), [ 'let mac = norm_mac(m);' ],
+		`in stations(), "mac" is only norm_mac's answer and "dev" is never assigned${REWORD}`);
 }
 
 test('the plugin source rules catch writes, other configs and calls, and names passed on', () => {
@@ -615,8 +753,18 @@ test('the plugin source rules catch writes, other configs and calls, and names p
 		'third cursor': add('let w = cursor(); w.load(\'network\');'),
 		'write through wl': add('wl.set(WIRELESS, \'x\', \'encryption\', \'none\');'),
 		'wl by reference': add('let w2 = wl;'),
-		'uci by reference': plugin.replace('\tuci.load(CONFIG);\n', '\tuci.load(CONFIG);\n\tlet u = uci; u.set(\'wireless\', \'x\', \'encryption\', \'none\');\n'),
-		'uci on wireless': plugin.replace('\tuci.load(CONFIG);\n', '\tuci.load(WIRELESS);\n'),
+		'uci by reference': plugin.replace('\tif (!uci.load(CONFIG_FILE))\n', '\tlet u = uci; u.set(\'wireless\', \'x\', \'encryption\', \'none\');\n\tif (!uci.load(CONFIG_FILE))\n'),
+		'uci on wireless': plugin.replace('\tif (!uci.load(CONFIG_FILE))\n', '\tif (!uci.load(WIRELESS))\n'),
+		'the names loaded by name, with what others staged': plugin.replace('\tif (!uci.load(CONFIG_FILE))\n', '\tif (!uci.load(CONFIG))\n'),
+		'another file loaded as the names': plugin.replace('const CONFIG_FILE = \'/etc/config/vantage\';', 'const CONFIG_FILE = \'/etc/config/wireless\';'),
+		'the names\' path given another value': plugin.replace('\tif (!uci.load(CONFIG_FILE))\n', '\tCONFIG_FILE = \'/etc/config/wireless\';\n\tif (!uci.load(CONFIG_FILE))\n'),
+		'a revert, which drops what others staged': plugin.replace('\tif (!uci.commit(CONFIG))\n', '\tif (!uci.commit(CONFIG) && uci.revert(CONFIG))\n'),
+		'a section added under a made-up name': plugin.replace('ok = uci.set(CONFIG, sid, kind);', 'sid = uci.add(CONFIG, kind);'),
+		'another file read as the names\' text': plugin.replace('\tlet text = readfile(CONFIG_FILE);\n', '\tlet text = readfile(\'/etc/shadow\');\n'),
+		'the names\' text passed on': plugin.replace('\tif (!uci.commit(CONFIG))\n', '\tif (!uci.commit(CONFIG) && text)\n'),
+		'a commit without the second read': plugin.replace('\tif (readfile(CONFIG_FILE) != text)\n\t\treturn null;\n', ''),
+		'the override looked for elsewhere': plugin.replace('const CONFIG_OVERRIDE = \'/var/run/uci/vantage\';', 'const CONFIG_OVERRIDE = \'/var/run/vantage\';'),
+		'the names written underneath an override': plugin.replace('\tif (access(CONFIG_OVERRIDE))\n', '\tif (false)\n'),
 		'nw on wireless': plugin.replace('nw.load(NETWORK)', 'nw.load(WIRELESS)'),
 		'nw walks interfaces': plugin.replace('nw.foreach(NETWORK, \'switch_vlan\'', 'nw.foreach(NETWORK, \'interface\''),
 		'nw writes': plugin.replace('\tif (nw.load(NETWORK))', '\tnw.set(NETWORK, \'lan\', \'proto\', \'none\');\n\tif (nw.load(NETWORK))'),
@@ -633,6 +781,16 @@ test('the plugin source rules catch writes, other configs and calls, and names p
 		'builtin by name': add('global[\'sys\' + \'tem\'](\'reboot\');'),
 		'netlink write': plugin.replace('rtnl.const.RTM_GETNEIGH, rtnl.const.NLM_F_DUMP', 'rtnl.const.RTM_DELNEIGH, rtnl.const.NLM_F_DUMP'),
 		'second netlink request': add('rtnl.request(rtnl.const.RTM_NEWNEIGH, 0, {});'),
+		'neighbour dump made a write': plugin.replace('rtnl.const.RTM_GETNEIGH, rtnl.const.NLM_F_DUMP, { family });', 'rtnl.const.RTM_DELNEIGH, 0, { family });'),
+		'neighbour dump with another message': plugin.replace('rtnl.const.NLM_F_DUMP, { family });', 'rtnl.const.NLM_F_DUMP, { family, dev: \'eth0\' });'),
+		'another family\'s neighbours': plugin.replace('for (let family in [ rtnl.const.AF_INET, rtnl.const.AF_INET6 ]) {', 'for (let family in [ rtnl.const.AF_INET, 0 ]) {'),
+		'neighbour family reassigned': plugin.replace('\t\tlet dump = rtnl.request(', '\t\tfamily = 0;\n\t\tlet dump = rtnl.request('),
+		'another file of a device checked': plugin.replace("!access(NET + '/' + d + '/brforward')", "!access(NET + '/' + d + '/address')"),
+		'a file of another place checked': plugin.replace("!access(NET + '/' + d + '/brforward')", "!access('/etc/' + d)"),
+		'the survey and the stations ask a bridge, not a Wi-Fi interface': plugin.replace("dev != '..' && access(NET + '/' + dev + '/phy80211');", "dev != '..' && access(NET + '/' + dev + '/brforward');"),
+		'the stations asked without the interface\'s check': plugin.replace("if (!cfg80211_dev(dev) || type(macs) != 'array')", "if (type(macs) != 'array')"),
+		'the device check called on another name': plugin.replace("plain_dev(split(dev, '.')[0]);", "plain_dev('../../etc');"),
+		'the device check\'s name changed inside it': plugin.replace("function plain_dev(d) {\n", "function plain_dev(d) {\n\td = '../../etc';\n"),
 		'route write': plugin.replace('rtnl.const.RTM_GETROUTE, 0,', 'rtnl.const.RTM_NEWROUTE, 0,'),
 		'route dump': plugin.replace('rtnl.const.RTM_GETROUTE, 0,', 'rtnl.const.RTM_GETROUTE, rtnl.const.NLM_F_DUMP,'),
 		'another address looked up': plugin.replace('dst: PROBE4 }', 'dst: \'192.0.2.1\' }'),
@@ -646,6 +804,11 @@ test('the plugin source rules catch writes, other configs and calls, and names p
 		'survey of another interface': plugin.replace('nl80211.const.NLM_F_DUMP, { dev });', 'nl80211.const.NLM_F_DUMP, { dev: \'phy0-ap0\' });'),
 		'nl80211 by reference': add('let n = nl80211;'),
 		'interface dump made a write': plugin.replace('nl80211.const.NL80211_CMD_GET_INTERFACE, nl80211.const.NLM_F_DUMP);', 'nl80211.const.NL80211_CMD_DEL_INTERFACE, 0);'),
+		'station deleted': plugin.replace('nl80211.const.NL80211_CMD_GET_STATION, 0,', 'nl80211.const.NL80211_CMD_DEL_STATION, 0,'),
+		'station dump': plugin.replace('nl80211.const.NL80211_CMD_GET_STATION, 0, { dev, mac });', 'nl80211.const.NL80211_CMD_GET_STATION, nl80211.const.NLM_F_DUMP, { dev });'),
+		'station of another interface': plugin.replace('nl80211.const.NL80211_CMD_GET_STATION, 0, { dev, mac });', 'nl80211.const.NL80211_CMD_GET_STATION, 0, { dev: \'phy0-ap0\', mac });'),
+		'station MAC not normalised': plugin.replace('let mac = norm_mac(m);', 'let mac = m;'),
+		'station on another interface': plugin.replace('\t\tasked[mac] = true;\n', '\t\tasked[mac] = true;\n\t\tdev = \'phy0-ap0\';\n'),
 		'interface dump with a message': plugin.replace('nl80211.const.NL80211_CMD_GET_INTERFACE, nl80211.const.NLM_F_DUMP);', 'nl80211.const.NL80211_CMD_GET_INTERFACE, nl80211.const.NLM_F_DUMP, { dev: \'phy0-ap0\' });'),
 		'access elsewhere': add('let seen = access(\'/etc/shadow\');'),
 		'access by reference': add('let a = access;')
@@ -692,10 +855,10 @@ test('the JavaScript is analysable', () => {
 
 test('every declared call is granted and every grant is used', () => {
 	const granted = grantedCalls();
-	/* the four calls another package's group grants, and no fifth: per-device traffic, LuCI's WireGuard status
-	   and the provider tiles' status (their own tests below), and the collector's report, which the add-on's
-	   view group grants, and that group grants nothing else; so does per-device traffic's */
-	assert.deepEqual(foreignCalls(sources), [ TRAFFIC_CALL, WIREGUARD_CALL, COLLECTOR_CALL, TILE_CALL ], 'declared but not granted by the dashboard');
+	/* the five calls another package's group grants, and no sixth: per-device traffic, LuCI's WireGuard and
+	   UPnP status and the provider tiles' status (their own tests below), and the collector's report, which
+	   the add-on's view group grants, and that group grants nothing else; so does per-device traffic's */
+	assert.deepEqual(foreignCalls(sources), [ UPNP_CALL, TRAFFIC_CALL, WIREGUARD_CALL, COLLECTOR_CALL, TILE_CALL ], 'declared but not granted by the dashboard');
 	assert.deepEqual([ ...pairs(apsAcl[APS_VIEW_GROUP].read.ubus) ], [ COLLECTOR_CALL ]);
 	assert.deepEqual([ ...pairs(trafficAcl[TRAFFIC_GROUP].read.ubus) ], [ TRAFFIC_CALL ]);
 	assert.deepEqual([ ...granted ].filter(k => !declared.has(k)).sort(), [], 'granted but never declared');
@@ -894,7 +1057,8 @@ test('LuCI\'s WireGuard status: this one read, declared once without parameters,
 	assert.deepEqual(wireguardProblems(sources), []);
 	const view = sources.find(s => s.file.endsWith('view/vantage/overview.js')).text;
 	assert.ok(view.includes('\n' + WIREGUARD_DECLARE + '\n'), 'the declare, a line of its own');
-	assert.doesNotMatch(WIREGUARD_DECLARE, /\b(params|filter|nobatch)\b/);
+	assert.doesNotMatch(WIREGUARD_DECLARE, /\b(params|filter)\b/);
+	assert.match(WIREGUARD_DECLARE, /, nobatch: true \}\);$/);
 	/* one call, behind the answer about LuCI's group: any other login, and a router without the package, asks for nothing */
 	assert.equal([ ...view.matchAll(/\bcallWireguard\s*\(/g) ].length, 1, 'called in one place');
 	assert.ok(view.includes("\t\tif (!this.wgMay) this.wgMay = L.resolveDefault(callAccess('access-group', '" + WIREGUARD_GROUP + "', 'read'), false);\n" +
@@ -923,11 +1087,12 @@ test('negative controls: any other call no group grants, another method or form 
 		[ 'the same in the firewall overview', add(FIREWALL_VIEW, "var callWgKeys = rpc.declare({ object: 'luci.wireguard', method: 'generatePsk' });"), 'luci.wireguard generatePsk' ]
 	]) {
 		assert.notDeepEqual(mutant, sources, what + ': the mutation applies');
-		assert.deepEqual(foreignCalls(mutant), [ TRAFFIC_CALL, WIREGUARD_CALL, COLLECTOR_CALL, TILE_CALL, extra ].sort(), what);
-		assert.notDeepEqual(foreignCalls(mutant), [ TRAFFIC_CALL, WIREGUARD_CALL, COLLECTOR_CALL, TILE_CALL ], what);
+		assert.deepEqual(foreignCalls(mutant), [ UPNP_CALL, TRAFFIC_CALL, WIREGUARD_CALL, COLLECTOR_CALL, TILE_CALL, extra ].sort(), what);
+		assert.notDeepEqual(foreignCalls(mutant), [ UPNP_CALL, TRAFFIC_CALL, WIREGUARD_CALL, COLLECTOR_CALL, TILE_CALL ], what);
 	}
 	/* its one form: this method, no parameters, in the dashboard, once */
 	for (const [ what, mutant, why ] of [
+		[ 'batched with the dashboard', swap(WIREGUARD_DECLARE.replace(', nobatch: true', '')), /overview\.js: var callWireguard = / ],
 		[ 'a parameter', swap(WIREGUARD_DECLARE.replace("method: 'getWgInstances',", "method: 'getWgInstances', params: [ 'privkey' ],")), /overview\.js: var callWireguard = .*params/ ],
 		[ 'another method under the name', swap(WIREGUARD_DECLARE.replace('getWgInstances', 'generateKeyPair')), /overview\.js: var callWireguard = .*generateKeyPair/ ],
 		[ 'a filter on the reply', swap(WIREGUARD_DECLARE.replace('reject: true', 'reject: true, filter: function(r) { return r; }')), /overview\.js: var callWireguard = .*filter/ ],
@@ -947,6 +1112,62 @@ test('negative controls: any other call no group grants, another method or form 
 	assert.match(callProblems(add(DASH, "callWireguard.call(null, 'x');")).join('\n'), /overview\.js: callWireguard used other than in a direct call/);
 	/* a declare spelled so that its object is not a literal is no declare the analysis can read */
 	assert.match(analyse(add(DASH, "var callW = rpc.declare({ object: 'luci.' + 'wireguard', method: 'generatePsk' });")).problems.join('\n'), /overview\.js: 1 rpc\.declare\(\) call\(s\) with a non-literal object or method/);
+});
+
+test('LuCI\'s UPnP status: this one read, declared once without parameters, asked for only where LuCI\'s menu lets the login open the UPnP page; the dashboard grants nothing of it', () => {
+	assert.deepEqual(upnpProblems(sources), []);
+	const view = sources.find(s => s.file.endsWith('view/vantage/overview.js')).text;
+	assert.ok(view.includes('\n' + UPNP_DECLARE + '\n'), 'the declare, a line of its own');
+	assert.doesNotMatch(UPNP_DECLARE, /\b(params|filter)\b/);
+	/* one call, behind LuCI's own answer: the UPnP page in this login's menu, which LuCI gives only to a holder of
+	   the package's group (its menu.d entry depends on it); any other login, and a router without the package,
+	   asks for nothing */
+	assert.equal([ ...view.matchAll(/\bcallUpnp\s*\(/g) ].length, 1, 'called in one place');
+	assert.ok(view.includes("\t\tif (!this.upnpMay) this.upnpMay = L.resolveDefault(ui.menu.load(), null).then(upnpPage);\n" +
+		"\t\treturn this.upnpMay.then(function(may) {\n\t\t\tif (may !== true) { self.upnpOff = true; return null; }\n\t\t\tvar asked = Date.now();\n\t\t\tvar call = self.upnpCall = callUpnp().then("),
+		'the call follows a yes from the menu, and nothing else');
+	assert.equal([ ...view.matchAll(/\b\w+\.upnpMay\b/g) ].length, 3, 'the menu\'s answer is set in one place and read in one');
+	assert.ok(view.includes("var LUCI_UPNP = [ 'admin', 'services', 'upnp' ];\n"), 'the page luci-app-upnp\'s menu.d file names');
+	/* no group of the dashboard, and none of the add-ons, mentions the object or LuCI's group: the ACL files stay as they were */
+	for (const [ name, g ] of Object.entries(acl).concat(Object.entries(apsAcl), Object.entries(trafficAcl))) {
+		assert.notEqual(name, UPNP_GROUP);
+		for (const kind of [ 'read', 'write' ])
+			for (const k of pairs((g[kind] || {}).ubus)) assert.ok(!/^luci\.upnp\b/.test(k), `${name}.${kind}: ${k}`);
+	}
+	assert.doesNotMatch(JSON.stringify(acl) + JSON.stringify(apsAcl) + JSON.stringify(trafficAcl), /upnp/i);
+});
+
+test('negative controls: the method that removes a map, another form of LuCI\'s UPnP call, or an argument to it, fails', () => {
+	const DASH = 'view/vantage/overview.js';
+	const swap = to => mutate(DASH, t => { assert.ok(t.includes(UPNP_DECLARE)); return t.replace(UPNP_DECLARE, to); });
+	const add = (file, code) => mutate(file, t => t + '\n' + code + '\n');
+	const five = [ UPNP_CALL, TRAFFIC_CALL, WIREGUARD_CALL, COLLECTOR_CALL, TILE_CALL ];
+	/* the allowance is for that one call: delete_rule rides on nothing, here or in the firewall overview */
+	for (const [ what, mutant ] of [
+		[ 'the method that removes a map', add(DASH, "var callUpnpDel = rpc.declare({ object: 'luci.upnp', method: 'delete_rule', params: [ 'token' ] });") ],
+		[ 'the same in the firewall overview', add(FIREWALL_VIEW, "var callUpnpDel = rpc.declare({ object: 'luci.upnp', method: 'delete_rule', params: [ 'token' ] });") ],
+		[ 'LuCI\'s init action, which its group grants to read too', add(DASH, "var callInit = rpc.declare({ object: 'luci', method: 'setInitAction', params: [ 'name', 'action' ] });") ]
+	]) {
+		assert.notDeepEqual(mutant, sources, what + ': the mutation applies');
+		assert.notDeepEqual(foreignCalls(mutant), five, what);
+	}
+	/* its one form: this method, no parameters, in the dashboard, once */
+	for (const [ what, mutant, why ] of [
+		[ 'a parameter', swap(UPNP_DECLARE.replace("method: 'get_status',", "method: 'get_status', params: [ 'token' ],")), /overview\.js: var callUpnp = .*params/ ],
+		[ 'another method under the name', swap(UPNP_DECLARE.replace('get_status', 'delete_rule')), /overview\.js: var callUpnp = .*delete_rule/ ],
+		[ 'a filter on the reply', swap(UPNP_DECLARE.replace('reject: true', 'reject: true, filter: function(r) { return r; }')), /overview\.js: var callUpnp = .*filter/ ],
+		[ 'without reject: a failed call would read as no maps', swap(UPNP_DECLARE.replace(", reject: true", '')), /overview\.js: var callUpnp = / ],
+		[ 'a second declare', add(DASH, "var callUpnp2 = rpc.declare({ object: 'luci.upnp', method: 'get_status', params: [ 'x' ] });"), /2 declares of luci\.upnp/ ],
+		[ 'a declare in a module', add('vantage/model.js', UPNP_DECLARE), /model\.js: var callUpnp = / ],
+		[ 'no declare at all', swap(''), /0 declares of luci\.upnp/ ],
+		[ 'an argument', add(DASH, "callUpnp('1');"), /overview\.js: callUpnp\('1'\)/ ],
+		[ 'an argument, spaced', add(DASH, 'callUpnp ( { token: 1 } );'), /overview\.js: callUpnp\( \{ token: 1 \} \)/ ]
+	]) {
+		assert.notDeepEqual(mutant, sources, what + ': the mutation applies');
+		assert.match(upnpProblems(mutant).join('\n'), why, what);
+	}
+	/* and it is only ever called directly, like every declared call */
+	assert.match(callProblems(add(DASH, 'var u = callUpnp; u();')).join('\n'), /overview\.js: callUpnp used other than in a direct call/);
 });
 
 /* The provider tiles' calls in `srcs`: the helper in its one form, in the
@@ -1102,13 +1323,17 @@ test('the firewall overview: behind LuCI\'s firewall group, uci get on firewall 
 /* ------------------------------------ luci-app-vantage: luci.vantage.ports */
 
 /* The app's executable rpcd plugin (#156): the byte counters a DSA switch
-   chip keeps for its ports, read with ethtool. rpcd runs it as a process
-   of its own per call. The rules below hold it to that one program, at
-   that one path, with that one option and a port name of the device's
-   own: every line of code that mentions a file, the program, a name or a
-   cap is listed (checkPins), the four functions that check the lock's
-   directory, take the lock, find the ports and run the program are pinned
-   whole, and so are its top-level statements and every name it binds. One
+   chip keeps for its ports, read with ethtool, or on a device without a
+   DSA port those of its swconfig switches' ports, read with swconfig
+   (#166). rpcd runs it as a process of its own per call. The rules below
+   hold it to those two programs, each at its one path: ethtool with that
+   one option and a port name of the device's own, swconfig with "dev",
+   a switch's name of /etc/board.json, "port", one of its ports' numbers
+   and "get mib", which reads. Every line of code that mentions a file, a
+   program, a name or a cap is listed (checkPins), the six functions that
+   check the lock's directory, take the lock, find the ports and run the
+   programs are pinned whole, and so are its top-level statements and
+   every name it binds. One
    read at a time: before it reads or starts anything the plugin locks an
    empty file of its own (0600) in a directory it makes 0700 and takes only
    as root's alone, and answers busy where another holds the lock or it
@@ -1121,8 +1346,8 @@ const PORTS_REL = 'root/usr/libexec/rpcd/luci.vantage.ports';
 const portsPlugin = fs.readFileSync(path.join(PKG, PORTS_REL), 'utf8');
 /* a port's name: to /bin/sh (popen) a plain word, to ethtool a device and never an option */
 const PORTS_RE_PORT = 'const RE_PORT = /^[A-Za-z0-9_][A-Za-z0-9_-]{0,14}$/;';
-const PORTS_PATHS = { NET: '/sys/class/net', ETHTOOL: '/usr/sbin/ethtool', DIR: '/var/run/vantage-ports' };
-const PORTS_CAPS = { MAX_PORTS: 32, BUDGET_MS: 1000, MAX_OUT: 32768, MAX_UEVENT: 512 };
+const PORTS_PATHS = { NET: '/sys/class/net', ETHTOOL: '/usr/sbin/ethtool', SWCONFIG: '/sbin/swconfig', BOARD: '/etc/board.json', DIR: '/var/run/vantage-ports' };
+const PORTS_CAPS = { BOARD_MAX: 65536, SW_REFUSED: 246, MAX_PORTS: 32, BUDGET_MS: 1000, MAX_OUT: 32768, MAX_UEVENT: 512 };
 /* the ports: a name of /sys/class/net that RE_PORT takes and whose uevent says DEVTYPE=dsa, MAX_PORTS at most */
 const PORTS_FIND = "function dsa_ports() {\n\tlet found = [], more = false;\n\n\tfor (let n in sort(lsdir(NET) ?? [])) {\n\t\tif (!match(n, RE_PORT))\n\t\t\tcontinue;\n\n" +
 	"\t\tlet dsa = false;\n\n\t\tfor (let l in split(readfile(NET + '/' + n + '/uevent', MAX_UEVENT) ?? '', '\\n'))\n\t\t\tif (l == 'DEVTYPE=dsa')\n\t\t\t\tdsa = true;\n\n" +
@@ -1134,20 +1359,30 @@ const PORTS_RUN = "function read_port(name) {\n\tlet p = popen(ETHTOOL + ' -S ' 
 const PORTS_DIR = "function dir_ok() {\n\tlet st = lstat(DIR);\n\n\tif (!st) {\n\t\tmkdir(DIR, 0700);\n\t\tst = lstat(DIR);\n\t}\n\n" +
 	"\treturn st?.type == 'directory' && st.uid === 0 && !(st.mode & 0077);\n}";
 /* the lock, taken without waiting before anything is read or started; held elsewhere or not to be had: busy, and nothing started */
-const PORTS_COUNT = "function counters() {\n\tlet t0 = now_ms(), lock = dir_ok() ? open(DIR + '/lock', 'a', 0600) : null;\n\n\tif (!lock || lock.lock('xn') !== true)\n" +
-	"\t\treturn { v: 1, state: 'busy', took: now_ms() - t0, more: false, ports: {} };\n\n\tlet ports = {}, d = dsa_ports();\n\n\tif (!length(d.found))\n" +
-	"\t\treturn { v: 1, state: 'none', took: now_ms() - t0, more: false, ports };\n\n\tif (!access(ETHTOOL, 'x'))\n" +
-	"\t\treturn { v: 1, state: 'no-ethtool', took: now_ms() - t0, more: d.more, ports };\n\n\tfor (let name in d.found) {\n\t\tlet at = now_ms();\n\n" +
-	"\t\tports[name] = (at - t0 < BUDGET_MS) ? { ...read_port(name), at } : { error: 'time', at };\n\t}\n\n\treturn { v: 1, state: 'ok', took: now_ms() - t0, more: d.more, ports };\n}";
+const PORTS_COUNT = "function counters() {\n\tlet t0 = now_ms(), lock = dir_ok() ? open(DIR + '/lock', 'a', 0600) : null;\n\n\tif (!lock || lock.lock('xn') !== true)\n\t\treturn { v: 1, state: 'busy', took: now_ms() - t0, more: false, ports: {} };\n\n\tlet ports = {}, d = dsa_ports();\n\n\tif (!length(d.found)) {\n\t\tlet swl = switch_ports(), switches = {};\n\n\t\tif (!length(swl.found) || !access(SWCONFIG, 'x'))\n\t\t\treturn { v: 1, state: 'none', took: now_ms() - t0, more: false, ports };\n\n\t\tfor (let swp in swl.found) {\n\t\t\tlet at = now_ms();\n\n\t\t\tswitches[swp.sw] ??= {};\n\t\t\tswitches[swp.sw][swp.num + ''] = (at - t0 < BUDGET_MS) ? { ...read_switch_port(swp.sw, swp.num), at } : { error: 'time', at };\n\t\t}\n\n\t\treturn { v: 1, state: 'ok', took: now_ms() - t0, more: swl.more, ports, switches };\n\t}\n\n\tif (!access(ETHTOOL, 'x'))\n\t\treturn { v: 1, state: 'no-ethtool', took: now_ms() - t0, more: d.more, ports };\n\n\tfor (let name in d.found) {\n\t\tlet at = now_ms();\n\n\t\t// no link: its counters cannot have moved, and ethtool would hold\n\t\t// rtnl to read them\n\t\tif (readfile(NET + '/' + name + '/carrier', 2) === '0\\n')\n\t\t\tports[name] = { error: 'no-link', at };\n\t\telse\n\t\t\tports[name] = (at - t0 < BUDGET_MS) ? { ...read_port(name), at } : { error: 'time', at };\n\t}\n\n\treturn { v: 1, state: 'ok', took: now_ms() - t0, more: d.more, ports };\n}";
+/* a swconfig switch's WAN ports (#166), where the device has no DSA port: the switches of /etc/board.json by a name RE_PORT
+   takes, their ports of the role wan (never a CPU port) by an integer from 0 to 63, MAX_PORTS at most */
+const PORTS_SWFIND = "function switch_ports() {\n\tlet text = readfile(BOARD, BOARD_MAX), found = [], more = false;\n\t// json() throws on what it cannot read and nothing here catches: only\n\t// a file read whole that is an object by its ends reaches it\n\tlet whole = type(text) == 'string' && length(text) < BOARD_MAX && substr(ltrim(text), 0, 1) == '{' && substr(rtrim(text), -1) == '}';\n\tlet board = whole ? json(text) : null;\n\tlet sws = (type(board?.switch) == 'object') ? board.switch : {};\n\n\tfor (let sw in sort(keys(sws))) {\n\t\tif (!match(sw, RE_PORT) || type(sws[sw]?.ports) != 'array')\n\t\t\tcontinue;\n\n\t\tfor (let swp in sws[sw].ports) {\n\t\t\tif (type(swp?.num) != 'int' || swp.num < 0 || swp.num > 63 || swp.device != null || swp.role !== 'wan')\n\t\t\t\tcontinue;\n\n\t\t\tif (length(found) >= MAX_PORTS) {\n\t\t\t\tmore = true;\n\t\t\t\tbreak;\n\t\t\t}\n\n\t\t\tpush(found, { sw, num: swp.num });\n\t\t}\n\t}\n\n\treturn { found, more };\n}";
+/* the other program: SWCONFIG dev <switch> port <number> get mib, a read; MAX_OUT bytes of its output, its exit code checked
+   (SW_REFUSED with nothing printed is the driver's own no: unknown, as a driver whose names are not known) */
+const PORTS_SWRUN = "function read_switch_port(sw, num) {\n\tlet p = popen(SWCONFIG + ' dev ' + sw + ' port ' + num + ' get mib', 'r');\n\n\tif (!p)\n\t\treturn { error: 'failed' };\n\n\tlet text = p.read(MAX_OUT + 1), rc = p.close();\n\n\t// the driver's own no, the same at every call; any other failure\n\t// (no answer from the chip in time, no such switch) is this call's\n\tif (rc === SW_REFUSED && text === '')\n\t\treturn { error: 'unknown' };\n\n\tif (rc !== 0 || type(text) != 'string' || length(text) > MAX_OUT)\n\t\treturn { error: 'failed' };\n\n\treturn parse_mib(text);\n}";
 const PORTS_PINS = [
-	[ '\\b(?:popen|access|lsdir|readfile|ETHTOOL|NET)\\b', [
+	[ '\\b(?:popen|access|lsdir|readfile|json|ETHTOOL|SWCONFIG|BOARD|NET)\\b', [
 		'import { access, lsdir, lstat, mkdir, open, popen, readfile } from \'fs\';',
 		'const NET = \'/sys/class/net\';',
 		'const ETHTOOL = \'/usr/sbin/ethtool\';',
+		'const SWCONFIG = \'/sbin/swconfig\';',
+		'const BOARD = \'/etc/board.json\';',
 		'for (let n in sort(lsdir(NET) ?? [])) {',
 		'for (let l in split(readfile(NET + \'/\' + n + \'/uevent\', MAX_UEVENT) ?? \'\', \'\\n\'))',
 		'let p = popen(ETHTOOL + \' -S \' + name, \'r\');',
-		'if (!access(ETHTOOL, \'x\'))'
+		'let text = readfile(BOARD, BOARD_MAX), found = [], more = false;',
+		'let board = whole ? json(text) : null;',
+		'let p = popen(SWCONFIG + \' dev \' + sw + \' port \' + num + \' get mib\', \'r\');',
+		'if (!length(swl.found) || !access(SWCONFIG, \'x\'))',
+		'if (!access(ETHTOOL, \'x\'))',
+		/* a DSA port's carrier, two bytes: one without a link is not read */
+		'if (readfile(NET + \'/\' + name + \'/carrier\', 2) === \'0\\n\')'
 	] ],
 	/* the name ethtool gets: one of dsa_ports(), each in turn */
 	[ '\\b(?:name|found|RE_PORT|read_port|dsa_ports)\\b|\\bd\\b', [
@@ -1160,12 +1395,41 @@ const PORTS_PINS = [
 		'return { found, more };',
 		'function read_port(name) {',
 		'let p = popen(ETHTOOL + \' -S \' + name, \'r\');',
+		'let text = readfile(BOARD, BOARD_MAX), found = [], more = false;',
+		'if (!match(sw, RE_PORT) || type(sws[sw]?.ports) != \'array\')',
+		'if (length(found) >= MAX_PORTS) {',
+		'push(found, { sw, num: swp.num });',
+		'return { found, more };',
 		'let ports = {}, d = dsa_ports();',
-		'if (!length(d.found))',
+		'if (!length(d.found)) {',
+		'if (!length(swl.found) || !access(SWCONFIG, \'x\'))',
+		'for (let swp in swl.found) {',
 		'return { v: 1, state: \'no-ethtool\', took: now_ms() - t0, more: d.more, ports };',
 		'for (let name in d.found) {',
+		'if (readfile(NET + \'/\' + name + \'/carrier\', 2) === \'0\\n\')',
+		'ports[name] = { error: \'no-link\', at };',
 		'ports[name] = (at - t0 < BUDGET_MS) ? { ...read_port(name), at } : { error: \'time\', at };',
 		'return { v: 1, state: \'ok\', took: now_ms() - t0, more: d.more, ports };'
+	] ],
+	/* what swconfig gets (#166): a switch of switch_ports() and one of its ports' numbers, each in turn */
+	[ '\\b(?:sw|num|switch_ports|read_switch_port|switches|board|sws|swp|swl)\\b', [
+		'const BOARD = \'/etc/board.json\';',
+		'function switch_ports() {',
+		'let board = whole ? json(text) : null;',
+		'let sws = (type(board?.switch) == \'object\') ? board.switch : {};',
+		'for (let sw in sort(keys(sws))) {',
+		'if (!match(sw, RE_PORT) || type(sws[sw]?.ports) != \'array\')',
+		'for (let swp in sws[sw].ports) {',
+		'if (type(swp?.num) != \'int\' || swp.num < 0 || swp.num > 63 || swp.device != null || swp.role !== \'wan\')',
+		'push(found, { sw, num: swp.num });',
+		'function read_switch_port(sw, num) {',
+		'let p = popen(SWCONFIG + \' dev \' + sw + \' port \' + num + \' get mib\', \'r\');',
+		'let swl = switch_ports(), switches = {};',
+		'if (!length(swl.found) || !access(SWCONFIG, \'x\'))',
+		'for (let swp in swl.found) {',
+		'switches[swp.sw] ??= {};',
+		'switches[swp.sw][swp.num + \'\'] = (at - t0 < BUDGET_MS) ? { ...read_switch_port(swp.sw, swp.num), at } : { error: \'time\', at };',
+		'return { v: 1, state: \'ok\', took: now_ms() - t0, more: swl.more, ports, switches };'
 	] ],
 	/* the one file opened and the one directory made: its lock, root's alone, locked without waiting */
 	[ '\\b(?:open|lock|lstat|mkdir|DIR|dir_ok|st)\\b', [
@@ -1181,7 +1445,8 @@ const PORTS_PINS = [
 		'if (!lock || lock.lock(\'xn\') !== true)'
 	] ],
 	/* the caps, each used where it bounds */
-	[ '\\b(?:MAX_PORTS|BUDGET_MS|MAX_OUT|MAX_UEVENT)\\b', [
+	[ '\\b(?:BOARD_MAX|MAX_PORTS|BUDGET_MS|MAX_OUT|MAX_UEVENT)\\b', [
+		'const BOARD_MAX = 65536;          // bytes read of it',
 		'const MAX_PORTS = 32;             // ports read each time; the add-on\'s report lists 32 at most',
 		'const BUDGET_MS = 1000;           // no port is read after this',
 		'const MAX_OUT = 32768;            // bytes of one ethtool run read: the drivers below fill 3 KiB or so',
@@ -1190,6 +1455,12 @@ const PORTS_PINS = [
 		'if (length(found) >= MAX_PORTS) {',
 		'let text = p.read(MAX_OUT + 1);',
 		'if (p.close() !== 0 || type(text) != \'string\' || length(text) > MAX_OUT)',
+		'let text = readfile(BOARD, BOARD_MAX), found = [], more = false;',
+		'let whole = type(text) == \'string\' && length(text) < BOARD_MAX && substr(ltrim(text), 0, 1) == \'{\' && substr(rtrim(text), -1) == \'}\';',
+		'if (length(found) >= MAX_PORTS) {',
+		'let text = p.read(MAX_OUT + 1), rc = p.close();',
+		'if (rc !== 0 || type(text) != \'string\' || length(text) > MAX_OUT)',
+		'switches[swp.sw][swp.num + \'\'] = (at - t0 < BUDGET_MS) ? { ...read_switch_port(swp.sw, swp.num), at } : { error: \'time\', at };',
 		'ports[name] = (at - t0 < BUDGET_MS) ? { ...read_port(name), at } : { error: \'time\', at };'
 	] ],
 	/* rpcd's two calls, and nothing else of the command line: one method, which takes nothing */
@@ -1199,23 +1470,33 @@ const PORTS_PINS = [
 		'else if (ARGV[0] == \'call\' && ARGV[1] == \'counters\')',
 		'print(sprintf(\'%J\', counters()), \'\\n\');'
 	] ],
-	/* the table: defined once, only read */
-	[ '\\bCOUNTERS\\b', [
+	/* the two tables: each defined once, only read, each by its own program's parser */
+	[ '\\b(?:COUNTERS|MIB_COUNTERS|pair|table)\\b', [
 		'const COUNTERS = [',
-		'for (let c in COUNTERS)'
+		'const MIB_COUNTERS = [',
+		'function pair(seen, table) {',
+		'for (let c in table)',
+		'return pair(seen, COUNTERS);',
+		'let got = pair(seen, MIB_COUNTERS);'
 	] ],
-	/* the counters' names (COUNTERS), and no member reached by a literal name */
-	[ '\\[\\s*[\'"]', [
+	/* the counters' names (the tables and the DSA core prefix), and no member reached by a literal name */
+	[ '\\[\\s*[\'\\"]', [
+		'const DSA_CORE = [ \'tx_packets\', \'tx_bytes\', \'rx_packets\', \'rx_bytes\' ];',
 		'[ \'RxBytes\', \'TxBytes\' ],             // mt7530: MT7530, MT7531, MT7988 (until Linux 6.16)',
 		'[ \'RxGoodByte\', \'TxByte\' ],           // qca8k: QCA8337, QCA8327',
+		'[ \'rx_good_bytes\', \'tx_bytes\' ],      // qca_ppe / ipq60xx: Qualcomm PPE (#266)',
 		'[ \'in_good_octets\', \'out_octets\' ],   // mv88e6xxx: Marvell',
 		'[ \'RxOctets\', \'TxOctets\' ],           // b53, bcm_sf2: Broadcom',
 		'[ \'RxGoodBytes\', \'TxGoodBytes\' ],     // lantiq_gswip',
-		'[ \'IfInOctets\', \'IfOutOctets\' ]       // rtl8366rb'
+		'[ \'IfInOctets\', \'IfOutOctets\' ]       // rtl8366rb',
+		'[ \'RxGoodByte\', \'TxByte\' ],           // ar8216.c: AR8327, AR8337, QCA8337 and the older Atheros',
+		'[ \'RxOctets\', \'TxOctets\' ],           // b53: Broadcom',
+		'[ \'IfInOctets\', \'IfOutOctets\' ],      // rtl8366rb.c, rtl8366s.c, rtl8367.c',
+		'[ \'ifInOctets\', \'ifOutOctets\' ]       // rtl8367b.c'
 	] ]
 ];
 /* Every name the plugin binds and every function it defines. At the
-   top: its imports, its constants, its six functions and rpcd's two
+   top: its imports, its constants, its ten functions and rpcd's two
    calls; inside the functions: their parameters and locals. No other
    function (none inside another, no arrow function), no try/catch, no
    name assigned that is not one of these. So a builtin the pinned
@@ -1223,14 +1504,16 @@ const PORTS_PINS = [
    shadowed, and no function of the plugin can be defined a second time */
 const PORTS_TOP = [
 	'#!/usr/bin/ucode -S', '\'use strict\';', 'import { access, lsdir, lstat, mkdir, open, popen, readfile } from \'fs\';',
-	'const NET', 'const ETHTOOL', 'const DIR', 'const MAX_PORTS', 'const BUDGET_MS', 'const MAX_OUT', 'const MAX_UEVENT', 'const RE_PORT', 'const RE_LINE', 'const COUNTERS',
-	'function now_ms()', 'function dsa_ports()', 'function parse(text)', 'function read_port(name)', 'function dir_ok()', 'function counters()',
+	'const NET', 'const ETHTOOL', 'const SWCONFIG', 'const BOARD', 'const BOARD_MAX', 'const SW_REFUSED', 'const DIR', 'const MAX_PORTS', 'const BUDGET_MS', 'const MAX_OUT', 'const MAX_UEVENT',
+	'const RE_PORT', 'const RE_LINE', 'const RE_MIB', 'const RE_MIB_ERR', 'const DSA_CORE', 'const COUNTERS', 'const MIB_COUNTERS',
+	'function now_ms()', 'function dsa_ports()', 'function pair(seen, table)', 'function parse(text)', 'function parse_mib(text)', 'function read_port(name)',
+	'function switch_ports()', 'function read_switch_port(sw, num)', 'function dir_ok()', 'function counters()',
 	'if (ARGV[0] == \'list\')', 'else if (ARGV[0] == \'call\' && ARGV[1] == \'counters\')'
 ];
 const PORTS_NAMES = [
-	'BUDGET_MS', 'COUNTERS', 'DIR', 'ETHTOOL', 'MAX_OUT', 'MAX_PORTS', 'MAX_UEVENT', 'NET', 'RE_LINE', 'RE_PORT',
-	'at', 'c', 'counters', 'd', 'dir_ok', 'dsa', 'dsa_ports', 'found', 'i', 'l', 'lines', 'lock', 'm', 'more', 'n', 'name', 'now_ms', 'p', 'parse',
-	'ports', 'read_port', 'seen', 'st', 't', 't0', 'text'
+	'BOARD', 'BOARD_MAX', 'BUDGET_MS', 'COUNTERS', 'DIR', 'DSA_CORE', 'ETHTOOL', 'MAX_OUT', 'MAX_PORTS', 'MAX_UEVENT', 'MIB_COUNTERS', 'NET', 'RE_LINE', 'RE_MIB', 'RE_MIB_ERR', 'RE_PORT', 'SWCONFIG', 'SW_REFUSED',
+	'at', 'bad', 'board', 'c', 'core', 'counters', 'd', 'dir_ok', 'dsa', 'dsa_ports', 'first', 'found', 'got', 'i', 'l', 'lines', 'lock', 'm', 'more', 'n', 'name', 'now_ms', 'num', 'p', 'pair', 'parse',
+	'parse_mib', 'ports', 'rc', 'read_port', 'read_switch_port', 'seen', 'st', 'sw', 'switch_ports', 'switches', 'swl', 'swp', 'sws', 't', 't0', 'table', 'text', 'whole'
 ];
 /* the top-level statements of `code` (comment lines out), a constant or a function by its head */
 function portsTop(code) {
@@ -1266,18 +1549,18 @@ function checkPortsSource(src) {
 		assert.match(src, new RegExp('\\nconst ' + name + ' = ' + v + ';'), name + ' = ' + v);
 		assert.equal([ ...code.matchAll(new RegExp('\\b' + name + '\\s*(?:[-+*/%&|^]|<<|>>)?=(?!=)', 'g')) ].length, 1, name + ' is defined once and never assigned');
 	}
-	for (const [ what, fn ] of [ [ 'dsa_ports', PORTS_FIND ], [ 'read_port', PORTS_RUN ], [ 'dir_ok', PORTS_DIR ], [ 'counters', PORTS_COUNT ] ]) {
+	for (const [ what, fn ] of [ [ 'dsa_ports', PORTS_FIND ], [ 'read_port', PORTS_RUN ], [ 'switch_ports', PORTS_SWFIND ], [ 'read_switch_port', PORTS_SWRUN ], [ 'dir_ok', PORTS_DIR ], [ 'counters', PORTS_COUNT ] ]) {
 		const found = new RegExp('^function ' + what + '\\(.*\\) \\{\\n[\\s\\S]*?\\n\\}$', 'm').exec(src);
 		assert.equal(found && found[0], fn, what + '(), exactly');
 	}
 	checkPins(src, 'the switch counters plugin', PORTS_PINS);
 	assert.deepEqual(portsTop(code), PORTS_TOP, 'the top-level statements, exactly');
 	assert.deepEqual(portsNames(code), PORTS_NAMES, 'every name the plugin binds, exactly');
-	assert.equal((code.match(/\bfunction\b/g) || []).length, 6, 'six functions, at the top');
+	assert.equal((code.match(/\bfunction\b/g) || []).length, 10, 'ten functions, at the top');
 	assert.doesNotMatch(code, /=>|\btry\b|\bcatch\b/, 'no arrow function, no try/catch');
 }
 
-test('switch counters: the plugin starts ethtool alone, at its one path, with -S and a DSA port\'s name of the device\'s own; its method takes nothing', () => {
+test('switch counters: the plugin starts ethtool with -S and a DSA port\'s name of the device\'s own, or swconfig to read a switch port\'s counters, each at its one path; its method takes nothing', () => {
 	checkPortsSource(portsPlugin);
 	/* the pattern itself: no option, nothing the shell reads otherwise, an interface name's length */
 	const re = new RegExp(PORTS_RE_PORT.slice('const RE_PORT = /'.length, -2));
@@ -1328,6 +1611,32 @@ test('switch counters: the plugin rules catch each breach', () => {
 		'the uevent read unbounded': swap('readfile(NET + \'/\' + n + \'/uevent\', MAX_UEVENT)', 'readfile(NET + \'/\' + n + \'/uevent\')'),
 		'a file written': swap('import { access, lsdir, lstat, mkdir, open, popen, readfile } from \'fs\';', 'import { access, lsdir, lstat, mkdir, open, popen, readfile, writefile } from \'fs\';'),
 		'code in a template literal': add('let t = \`\${reboot()}\`;'),
+		/* swconfig (#166): that one program, to read one port's counters of a switch board.json names */
+		'another program for the switch': swap('const SWCONFIG = \'/sbin/swconfig\';', 'const SWCONFIG = \'/bin/sh\';'),
+		'swconfig from the PATH': swap('const SWCONFIG = \'/sbin/swconfig\';', 'const SWCONFIG = \'swconfig\';'),
+		'a switch setting written': swap('popen(SWCONFIG + \' dev \' + sw + \' port \' + num + \' get mib\', \'r\')', 'popen(SWCONFIG + \' dev \' + sw + \' port \' + num + \' set pvid 1\', \'r\')'),
+		'another attribute read': swap('popen(SWCONFIG + \' dev \' + sw + \' port \' + num + \' get mib\', \'r\')', 'popen(SWCONFIG + \' dev \' + sw + \' port \' + num + \' get link\', \'r\')'),
+		'the whole switch shown': swap('popen(SWCONFIG + \' dev \' + sw + \' port \' + num + \' get mib\', \'r\')', 'popen(SWCONFIG + \' dev \' + sw + \' show\', \'r\')'),
+		'the switch\'s counters reset': swap('popen(SWCONFIG + \' dev \' + sw + \' port \' + num + \' get mib\', \'r\')', 'popen(SWCONFIG + \' dev \' + sw + \' set reset_mibs\', \'r\')'),
+		'a second program after swconfig': swap('popen(SWCONFIG + \' dev \' + sw + \' port \' + num + \' get mib\', \'r\')', 'popen(SWCONFIG + \' dev \' + sw + \' port \' + num + \' get mib; reboot\', \'r\')'),
+		'a switch name not checked': swap('if (!match(sw, RE_PORT) || type(sws[sw]?.ports) != \'array\')', 'if (type(sws[sw]?.ports) != \'array\')'),
+		'a port number not checked': swap('if (type(swp?.num) != \'int\' || swp.num < 0 || swp.num > 63 || swp.device != null || swp.role !== \'wan\')', 'if (swp.device != null || swp.role !== \'wan\')'),
+		'a port number that is a string': swap('type(swp?.num) != \'int\' || ', ''),
+		'the CPU\'s port read too': swap(' || swp.device != null || swp.role', ' || swp.role'),
+		'every port of the switch read': swap(' || swp.role !== \'wan\')', ')'),
+		'the exit code not looked at': swap('if (rc !== 0 || type(text)', 'if (type(text)'),
+		'the switches from elsewhere': swap('const BOARD = \'/etc/board.json\';', 'const BOARD = \'/tmp/board.json\';'),
+		'the board file read whole': swap('readfile(BOARD, BOARD_MAX), found', 'readfile(BOARD), found'),
+		'a board file cut short handed to json()': swap('length(text) < BOARD_MAX && ', ''),
+		'a larger board cap': swap('const BOARD_MAX = 65536;', 'const BOARD_MAX = 16777216;'),
+		'no cap on the switches\' ports': swap('\t\t\tif (length(found) >= MAX_PORTS) {\n\t\t\t\tmore = true;\n\t\t\t\tbreak;\n\t\t\t}\n\n', ''),
+		'no time budget for a switch\'s ports': swap('= (at - t0 < BUDGET_MS) ? { ...read_switch_port(swp.sw, swp.num), at } : { error: \'time\', at };', '= { ...read_switch_port(swp.sw, swp.num), at };'),
+		'swconfig run without being there': swap('if (!length(swl.found) || !access(SWCONFIG, \'x\'))', 'if (!length(swl.found))'),
+		'swconfig on a device with DSA ports too': swap('\tif (!access(ETHTOOL, \'x\'))\n', '\tread_switch_port(\'switch0\', 1);\n\n\tif (!access(ETHTOOL, \'x\'))\n'),
+		'a found switch port changed': swap('\t\tfor (let swp in swl.found) {\n', '\t\tswl.found[0].sw = \'-x\';\n\n\t\tfor (let swp in swl.found) {\n'),
+		'a name from the caller for the switch': swap('let swl = switch_ports(), switches = {};', 'let swl = { found: [ { sw: ARGV[2], num: 1 } ], more: false }, switches = {};'),
+		'the swconfig table changed in place': add('MIB_COUNTERS[0][0] = \'TxByte\';'),
+		'ethtool\'s names taken from swconfig': swap('let got = pair(seen, MIB_COUNTERS);', 'let got = pair(seen, COUNTERS);'),
 		/* the lock: an empty file of its own, root's alone, in a directory that is; taken without waiting, before anything */
 		'no lock': swap('\tif (!lock || lock.lock(\'xn\') !== true)\n\t\treturn { v: 1, state: \'busy\', took: now_ms() - t0, more: false, ports: {} };\n\n', ''),
 		'a lock that waits': swap('lock.lock(\'xn\')', 'lock.lock(\'x\')'),
@@ -1928,6 +2237,10 @@ const REPORT_PINS = [
 		'let devs = ubus.call(\'iwinfo\', \'devices\')?.devices;',
 		'let i = ubus.call(\'iwinfo\', \'info\', { device: dev });',
 		'let a = ubus.call(\'iwinfo\', \'assoclist\', { device: dev })?.results;',
+		/* a station's bytes where iwinfo has none for any station of an interface (Qualcomm's qcawificfg80211): the dashboard's
+		   plugin asks the driver, read-only and after its own checks, as for the dashboard; the report only asks, by the
+		   interface and the MACs iwinfo named, both checked */
+		'let got = (dry && length(macs)) ? ubus.call(\'luci.vantage\', \'stations\', { device: dev, macs })?.stations : null;',
 		'let lan = null, gw = null, dump = ubus.call(\'network.interface\', \'dump\')?.interface;',
 		'let hosts = ubus.call(\'luci.vantage\', \'wired\')?.hosts, uplinks = {}, any = false;',
 		/* the switch chip's counters (#156): the dashboard's plugin runs ethtool, the report only asks */
@@ -2052,8 +2365,8 @@ const COLLECTOR_PINS = [
 		'\'-i\', KEY, \'-p\', \'\' + a.port, \'-I\', \'\' + TIMEOUT_S, \'root@\' + to, REPORT ],',
 		's.timer = uloop.timer(TIMEOUT_S * 1000, () => {',
 		'system([ KILL, \'\' + p.pid() ]);',
-		'ticker = uloop.timer(TICK_MS, tick);',
 		'uloop.init();',
+		'ticker = uloop.timer(TICK_MS, tick);',
 		'uloop.run();'
 	] ],
 	[ '\\b(?:lstat|mkdir|readfile|rmdir|unlink|writefile|forget|leases)\\b', [
@@ -2443,8 +2756,9 @@ const TRAFFIC_PINS = [
 		'const TABLE = \'/proc/net/nf_conntrack\';',
 		'const ACCT = \'/proc/sys/net/netfilter/nf_conntrack_acct\';',
 		'const DIR = \'/var/run/vantage-traffic\';',
-		'const THEME = \'vantage_theme\';    // read only: is Low-power router on',
-		'return cursor().get(THEME, \'appearance\', \'power\') == \'low\';',
+		'const THEME = \'vantage_theme\';    // read only: Low-power router, Client rates',
+		'if (cursor().get(THEME, \'appearance\', \'power\') == \'low\')',
+		'return (cursor().get(THEME, \'appearance\', \'rates\') == \'2\') ? FAST_MS : WINDOW_MS;',
 		'let v = readfile(ACCT, 8);',
 		'let st = lstat(DIR);',
 		'mkdir(DIR, 0700);',
@@ -2471,7 +2785,8 @@ const TRAFFIC_PINS = [
 	[ '\\block\\b', [ 'let lock = open(DIR + \'/lock\', \'a\', 0600);', 'if (!lock || lock.lock(\'xn\') !== true)' ] ],
 	[ '\\bcursor\\b', [
 		'import { cursor } from \'uci\';',
-		'return cursor().get(THEME, \'appearance\', \'power\') == \'low\';'
+		'if (cursor().get(THEME, \'appearance\', \'power\') == \'low\')',
+		'return (cursor().get(THEME, \'appearance\', \'rates\') == \'2\') ? FAST_MS : WINDOW_MS;'
 	] ],
 	/* two read-only dumps, the neighbour tables of IPv4 and IPv6 */
 	[ '\\b(?:rtnl|family)\\b', [
@@ -2492,7 +2807,7 @@ const TRAFFIC_PINS = [
 	/* the answer: a MAC and two counts a host, and the read's numbers */
 	[ '\\bpush\\(out\\b|\\br\\.(?:st|acct|hosts)\\b', [
 		'push(out, { mac: k, rx: totals[k][0], tx: totals[k][1] });',
-		'v: 1, at: t0, took, every, slow: took * SLOW_FACTOR > (low ? LOW_MS : WINDOW_MS), low, acct: r.acct,',
+		'v: 1, at: t0, took, every, slow: took * SLOW_FACTOR > win, low: win == LOW_MS, acct: r.acct,',
 		'entries: r.st.entries, partial: r.st.partial, offloaded: r.st.offloaded, hw: r.st.hw,',
 		'zeroed: r.st.zeroed, dropped: r.st.dropped, hosts: r.hosts'
 	] ],
@@ -2557,7 +2872,9 @@ test('traffic: the plugin rules catch each breach', () => {
 		'the call builtin': add('call(print, null, null, \'x\');'),
 		'a builtin by name': add('global[\'sys\' + \'tem\'](\'reboot\');'),
 		'code from text': add('loadstring(\'return 1\')();'),
-		'the theme config written': swap('return cursor().get(THEME, \'appearance\', \'power\') == \'low\';', 'let c = cursor(); c.set(THEME, \'appearance\', \'power\', \'low\'); c.commit(THEME);\n\treturn false;'),
+		'the theme config written': swap('if (cursor().get(THEME, \'appearance\', \'power\') == \'low\')', 'let c = cursor(); c.set(THEME, \'appearance\', \'power\', \'low\'); c.commit(THEME);\n\tif (false)'),
+		'another theme option read': swap('\'rates\') == \'2\'', '\'units\') == \'2\''),
+		'a theme option by a name it is handed': add('let w = cursor().get(THEME, \'appearance\', opt);'),
 		'another config read': add('let lan = cursor().get(\'network\', \'lan\', \'ipaddr\');'),
 		'the cursor by reference': add('let mk = cursor;'),
 		'a netlink write': swap('rtnl.const.RTM_GETNEIGH, rtnl.const.NLM_F_DUMP', 'rtnl.const.RTM_DELNEIGH, rtnl.const.NLM_F_DUMP'),
@@ -2575,6 +2892,255 @@ test('traffic: the plugin rules catch each breach', () => {
 	for (const [ name, src ] of Object.entries(MUTANTS)) {
 		assert.notEqual(src, trafficPlugin, name + ': the mutation applies');
 		assert.throws(() => checkTrafficSource(src), assert.AssertionError, name);
+	}
+});
+
+/* ------------------------------------------ luci-app-vantage-tailscale */
+
+const TAILNET_PKG = path.resolve(process.env.VANTAGE_TAILSCALE_PKG || path.join(__dirname, '..', 'luci-app-vantage-tailscale'));
+const tailnetFile = rel => fs.readFileSync(path.join(TAILNET_PKG, rel), 'utf8');
+const TAILNET_GROUP = 'vantage-tile-tailnet';
+const TAILNET_OBJECT = 'vantage.tile.tailnet';
+const tailnetAcl = JSON.parse(tailnetFile('root/usr/share/rpcd/acl.d/vantage-tile-tailnet.json'));
+const tailnetInit = tailnetFile('root/etc/init.d/vantage-tailnet');
+const tailnetMakefile = tailnetFile('Makefile');
+/* the package's files, by path under root/ */
+const tailnetFiles = (function walk(dir, out) {
+	for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+		const p = path.join(dir, e.name);
+		if (e.isDirectory()) walk(p, out); else out.push(path.relative(path.join(TAILNET_PKG, 'root'), p));
+	}
+	return out;
+})(path.join(TAILNET_PKG, 'root'), []).sort();
+const tailnetService = tailnetFile('root/usr/libexec/vantage/tailnet');
+const tailnetModule = tailnetFile('root/usr/share/ucode/vantage/tailnet.uc');
+
+test('tailscale: one group, vantage.tile.tailnet status to read, named as a provider\'s; no other group of Vantage grants it', () => {
+	assert.deepEqual(Object.keys(tailnetAcl), [ TAILNET_GROUP ]);
+	const g = tailnetAcl[TAILNET_GROUP];
+	assert.deepEqual(Object.keys(g).sort(), [ 'description', 'read' ]);
+	assert.deepEqual(g.read, { ubus: { [TAILNET_OBJECT]: [ 'status' ] } });
+	assert.match(g.description, /no login link, no keys/);
+	/* the dashboard asks it as any provider: an object of TILE_OBJ's form, granted by its own group */
+	assert.match(TAILNET_OBJECT, new RegExp(TILE_OBJ_LINE.slice('var TILE_OBJ = /'.length, -2)));
+	assert.equal(TAILNET_GROUP, 'vantage-tile-' + TAILNET_OBJECT.slice('vantage.tile.'.length));
+	for (const [ name, grp ] of Object.entries(acl).concat(Object.entries(apsAcl), Object.entries(trafficAcl))) {
+		assert.notEqual(name, TAILNET_GROUP);
+		for (const kind of [ 'read', 'write' ])
+			for (const k of pairs((grp[kind] || {}).ubus)) assert.ok(!k.startsWith(TAILNET_OBJECT + ' '), `${name}.${kind}: ${k}`);
+	}
+	assert.ok(!grantedCalls().has(TAILNET_OBJECT + ' status'));
+});
+
+/* No account but root publishes the object, and nothing signals ubusd:
+   no rule of ubusd's among the package's files, no user in the init
+   script, no kill of any kind there or in the service and module, and
+   in the removal script one hangup, rpcd's */
+const TAILNET_POSTRM_KILL = '[ "$${1:-}" = upgrade ] || [ "$${PKG_UPGRADE:-}" = 1 ] || killall -HUP rpcd 2>/dev/null';
+function tailnetPostrm(makefile) {
+	const m = /^define Package\/luci-app-vantage-tailscale\/postrm\n([\s\S]*?)\nendef$/m.exec(makefile);
+	assert.ok(m, 'the removal script');
+	return m[1];
+}
+function checkTailnetPackage(p) {
+	assert.deepEqual(p.files.filter(f => /^usr\/share\/acl\.d\//.test(f)), [], 'no rule of ubusd\'s');
+	const init = p.init.split('\n').filter(l => !/^\s*#/.test(l));
+	assert.deepEqual(init.filter(l => /\b(?:user|group|ubusd|kill|killall|pkill|HUP|SIG\w+)\b|procd_add_jail|-[0-9]+\b/.test(l)), [], 'the init script: no user, no signal');
+	const rm = tailnetPostrm(p.makefile).split('\n').filter(l => !/^\s*#/.test(l));
+	assert.deepEqual(rm.filter(l => /\b(?:ubusd|kill|killall|pkill|HUP|SIG\w+)\b/.test(l)).map(l => l.trim()), [ TAILNET_POSTRM_KILL ], 'the removal: rpcd\'s hangup alone');
+	for (const [ what, src ] of [ [ 'service', p.service ], [ 'module', p.module ] ])
+		assert.doesNotMatch(codeOf(src.replace(/^#![^\n]*\n/, ''), 'the Tailscale ' + what), /\b(?:ubusd|kill|signal|setuid|setgid)\b/, 'the ' + what + ': no signal, no account');
+}
+
+test('tailscale: the service runs as root without a rule of ubusd\'s, and nothing of the package signals ubusd', () => {
+	const p = { files: tailnetFiles, init: tailnetInit, makefile: tailnetMakefile, service: tailnetService, module: tailnetModule };
+	checkTailnetPackage(p);
+	assert.deepEqual(tailnetInit.split('\n').filter(l => /\bprocd_set_param\b/.test(l)).map(l => l.trim()).filter(l => /^procd_set_param (?:command|user)\b/.test(l)),
+		[ 'procd_set_param command /usr/libexec/vantage/tailnet' ]);
+	const MUTANTS = {
+		'a ubusd rule back': Object.assign({}, p, { files: p.files.concat('usr/share/acl.d/vantage-tailnet.json').sort() }),
+		'a user of its own': Object.assign({}, p, { init: p.init.replace('\tprocd_set_param command', '\tprocd_set_param user nobody\n\tprocd_set_param command') }),
+		'a hangup to ubusd at start': Object.assign({}, p, { init: p.init.replace('start_service() {\n', 'start_service() {\n\tkillall -HUP ubusd 2>/dev/null\n') }),
+		'a signal to ubusd by number': Object.assign({}, p, { init: p.init.replace('start_service() {\n', 'start_service() {\n\tkill -1 "$(pidof ubusd)"\n') }),
+		'a procd jail (an account and ubus rules of its own)': Object.assign({}, p, { init: p.init.replace('\tprocd_close_instance', '\tprocd_add_jail tailnet ubus\n\tprocd_close_instance') }),
+		'a hangup to ubusd at removal': Object.assign({}, p, { makefile: p.makefile.replace('killall -HUP rpcd 2>/dev/null', 'killall -HUP ubusd 2>/dev/null; killall -HUP rpcd 2>/dev/null') }),
+		'ubusd signalled by number at removal': Object.assign({}, p, { makefile: p.makefile.replace('\nexit 0\nendef', '\nkillall -1 ubusd\nexit 0\nendef') }),
+		'a signal from the service': Object.assign({}, p, { service: p.service.replace('uloop.run();', 'system(\'killall -HUP ubusd\');\nuloop.run();') })
+	};
+	for (const [ name, m ] of Object.entries(MUTANTS)) {
+		assert.notDeepEqual(m, p, name + ': the mutation applies');
+		assert.throws(() => checkTailnetPackage(m), assert.AssertionError, name);
+	}
+});
+
+/* The service's lines that mention these names (comment lines left out):
+   one object published, its one method, which takes nothing; the tile
+   made by the module of one read; its timer */
+const TAILNET_SERVICE_PINS = [
+	[ '\\b(?:publish|connect|ubus)\\b', [
+		'import { connect } from \'ubus\';',
+		'let ubus = connect();',
+		'if (!ubus || !ubus.publish(\'vantage.tile.tailnet\', {'
+	] ],
+	[ '\\b(?:read|tile)\\s*\\(|\\bvantage\\.tailnet\\b', [ 'import { read, tile } from \'vantage.tailnet\';', 'last = tile(read());' ] ],
+	[ '\\b(?:args|req|call)\\b', [ 'call: function(req) {', 'args: { ubus_rpc_session: \'\' }' ] ],
+	[ '\\buloop\\b', [ 'import * as uloop from \'uloop\';', 'uloop.init();', 'ticker = uloop.timer(READ_MS, tick);', 'uloop.run();' ] ],
+	[ '\\blast\\b', [ 'let last = null, at = null, viewed = null, ticker = null;', 'last = tile(read());', 'return last;' ] ]
+];
+function checkTailnetService(src) {
+	assert.ok(src.startsWith('#!/usr/bin/ucode -S\n'), 'strict ucode');
+	const code = codeOf(src.replace(/^#![^\n]*\n/, ''), 'the Tailscale service');
+	assert.deepEqual(linesWith(code, 'import'), [ 'import * as uloop from \'uloop\';', 'import { connect } from \'ubus\';', 'import { read, tile } from \'vantage.tailnet\';' ]);
+	const word = /\b(system|popen|exec|require|loadfile|loadstring|include|render|global|getenv|stdin|sleep|open|readfile|writefile|unlink|rename|mkdir|chmod|symlink|rmdir|cursor|socket|process|subscribe|listener|event|send|defer)\b/.exec(code);
+	assert.equal(word, null, word && `"${word[1]}" is banned in the Tailscale service`);
+	assert.doesNotMatch(code, /(^|[^.\w])call\s*\(/m, 'the call() builtin is banned in the Tailscale service');
+	checkPins(src.replace(/^#![^\n]*\n/, ''), 'the Tailscale service', TAILNET_SERVICE_PINS);
+}
+
+/* The module's: the one socket, tailscaled's; the one request, sent once;
+   every bound; and every line that reads a field of tailscaled's status,
+   each of the fields the tile shows */
+const TAILNET_REQUEST = 'const REQUEST = \'GET /localapi/v0/status HTTP/1.0\\r\\nHost: local-tailscaled.sock\\r\\n\\r\\n\';';
+const TAILNET_FIELDS = [ 'BackendState', 'DNSName', 'ExitNodeOption', 'ExitNodeStatus', 'Health', 'HostName', 'ID', 'Online', 'Peer', 'PrimaryRoutes', 'Relay', 'Self', 'ShareeNode', 'TailscaleIPs' ];
+const TAILNET_MODULE_PINS = [
+	[ '\\bsocket\\b', [
+		'import * as socket from \'socket\';',
+		'return s.setopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, tv) === true && s.setopt(socket.SOL_SOCKET, socket.SO_RCVTIMEO, tv) === true;',
+		'let t0 = now_ms(), s = socket.create(socket.AF_UNIX, socket.SOCK_STREAM);',
+		'let e = socket.error(true);'
+	] ],
+	[ '\\bs\\.', [
+		'return s.setopt(socket.SOL_SOCKET, socket.SO_SNDTIMEO, tv) === true && s.setopt(socket.SOL_SOCKET, socket.SO_RCVTIMEO, tv) === true;',
+		'let fail = (e) => { s.close(); return { error: (left() <= 1) ? \'time\' : e }; };',
+		'if (s.connect(SOCK) !== true) {',
+		'if (s.send(REQUEST) !== length(REQUEST))',
+		'let ms = left(), part = (ms > 0 && wait(s, ms)) ? s.recv(CHUNK) : null;',
+		's.close();'
+	] ],
+	[ '\\b(?:SOCK|REQUEST)\\b', [
+		'const SOCK = \'/var/run/tailscale/tailscaled.sock\';',
+		TAILNET_REQUEST,
+		'if (s.connect(SOCK) !== true) {',
+		'if (s.send(REQUEST) !== length(REQUEST))'
+	] ],
+	[ '\\b(?:BUDGET_MS|MAX_REPLY|MAX_HEAD)\\b', [
+		'const BUDGET_MS = 1500;           // the dashboard waits 2 s for a tile',
+		'const MAX_REPLY = 1048576;        // bytes read: a peer takes 1 to 2 KiB of it',
+		'const MAX_HEAD = 4096;            // bytes of the status line and headers',
+		'let left = () => BUDGET_MS - (now_ms() - t0);',
+		'if (!wait(s, BUDGET_MS))',
+		'if (length(text) > MAX_REPLY)',
+		'if (end < 0 || end > MAX_HEAD)'
+	] ],
+	[ '\\.(?:' + TAILNET_FIELDS.join('|') + ')\\b', [
+		'let d = (type(n.DNSName) == \'string\') ? split(n.DNSName, \'.\')[0] : null;',
+		'return (type(n.HostName) == \'string\' && match(n.HostName, RE_LABEL)) ? n.HostName : null;',
+		'let a = addrs(n.TailscaleIPs), r = filter([ name(n), a[0], a[1] ], (x) => x != null);',
+		'if (st.BackendState !== \'Running\') {',
+		'let s = ((type(st.BackendState) == \'string\') ? STATES[st.BackendState] : null) ?? UNKNOWN;',
+		'let self = (type(st.Self) == \'object\') ? st.Self : {};',
+		'let exit = (type(st.ExitNodeStatus) == \'object\' && type(st.ExitNodeStatus.ID) == \'string\') ? st.ExitNodeStatus : null;',
+		'for (let k, p in (type(st.Peer) == \'object\') ? st.Peer : {}) {',
+		'if (type(p) != \'object\' || p.ShareeNode === true)',
+		'if (exit && p.ID === exit.ID)',
+		'if (p.Online !== true)',
+		'let pr = routes(p.PrimaryRoutes);',
+		'let warnings = (type(st.Health) == \'array\') ? length(st.Health) : 0;',
+		'let relay = (type(self.Relay) == \'string\' && match(self.Relay, RE_REGION)) ? self.Relay : null;',
+		'let served = routes(self.PrimaryRoutes);',
+		'if (exit.Online !== true)',
+		'let out = { ...head, state: (warnings || (exit && exit.Online !== true)) ? \'warn\' : \'ok\', items };',
+		'if (exit && exit.Online !== true)',
+		'else if (self.ExitNodeOption === true)'
+	] ],
+	[ '\\bRE_(?:LABEL|REGION|PREFIX)\\b', [
+		'const RE_LABEL = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;',
+		'const RE_REGION = /^[a-z0-9-]{1,16}$/;',
+		'const RE_PREFIX = /^([0-9A-Fa-f.:]{2,45})\\/([0-9]{1,3})$/;',
+		'if (d && match(d, RE_LABEL))',
+		'return (type(n.HostName) == \'string\' && match(n.HostName, RE_LABEL)) ? n.HostName : null;',
+		'let m = (type(r) == \'string\') ? match(r, RE_PREFIX) : null, b = m ? iptoarr(m[1]) : null, bits = m ? int(m[2]) : 0;',
+		'let relay = (type(self.Relay) == \'string\' && match(self.Relay, RE_REGION)) ? self.Relay : null;'
+	] ]
+];
+/* what the module reads of an object by a capitalised name (tailscaled's fields) or by a computed member, strings blanked */
+function tailnetMembers(code) {
+	const bare = code.replace(/'(?:[^'\\\n]|\\.)*'/g, '\'\'');
+	return {
+		/* the socket module's constants aside */
+		fields: [ ...new Set([ ...bare.matchAll(/(?<!\bsocket)(?:\?\.|\.)([A-Z]\w*)/g) ].map(m => m[1])) ].sort(),
+		computed: [ ...new Set([ ...bare.matchAll(/(?<=[\w)\]])(?:\?\.)?\[([^\[\]]*)\]/g) ].map(m => m[1])) ].sort()
+	};
+}
+function checkTailnetModule(src) {
+	const code = codeOf(src, 'the Tailscale module');
+	assert.match(src, /^'use strict';$/m);
+	assert.deepEqual(linesWith(code, 'import'), [ 'import * as socket from \'socket\';' ]);
+	const word = /\b(system|popen|exec|require|loadfile|loadstring|include|render|global|getenv|stdin|sleep|open|readfile|writefile|unlink|rename|mkdir|chmod|symlink|rmdir|cursor|listen|bind|accept|sendmsg|write|AuthURL)\b/.exec(code);
+	assert.equal(word, null, word && `"${word[1]}" is banned in the Tailscale module`);
+	assert.doesNotMatch(code, /(^|[^.\w])call\s*\(/m, 'the call() builtin is banned in the Tailscale module');
+	for (const name of [ 'SOCK', 'REQUEST', 'BUDGET_MS', 'MAX_REPLY', 'MAX_HEAD' ])
+		assert.equal([ ...code.matchAll(new RegExp('\\b' + name + '\\s*(?:[-+*/%&|^]|<<|>>|\\?\\?)?=(?!=)', 'g')) ].length, 1, name + ' is defined once and never assigned');
+	assert.equal((code.match(/\.send\(/g) || []).length, 1, 'one send');
+	const m = tailnetMembers(code);
+	assert.deepEqual(m.fields, TAILNET_FIELDS, 'the fields of tailscaled\'s status it reads');
+	assert.deepEqual(m.computed, [ '0', '1', '2', '3', '4', 'r?.error', 'st.BackendState' ], 'members it reads by a computed name');
+	checkPins(src, 'the Tailscale module', TAILNET_MODULE_PINS);
+}
+
+test('tailscale: the service publishes its one object and method, which takes nothing, and answers the module\'s tile; the module sends one GET to tailscaled\'s socket, bounded, and reads only the fields the tile shows', () => {
+	checkTailnetService(tailnetService);
+	checkTailnetModule(tailnetModule);
+});
+
+test('tailscale: the service and module rules catch each breach', () => {
+	const at = (src, line) => { assert.ok(src.includes(line), line); return code => src.replace(line, line + '\n\t' + code); };
+	const swap = src => (from, to) => { assert.ok(src.includes(from), from); return src.replace(from, to); };
+	const svcAdd = at(tailnetService, '\t\t\tviewed = now();\n'), svc = swap(tailnetService);
+	const SERVICE = {
+		'a second object': svc('uloop.run();', 'ubus.publish(\'tailnet\', { up: { call: () => 1 } });\nuloop.run();'),
+		'a method that takes something': svc('args: { ubus_rpc_session: \'\' }', 'args: { ubus_rpc_session: \'\', cmd: \'\' }'),
+		'a second method': svc('\t\targs: { ubus_rpc_session: \'\' }\n\t}\n', '\t\targs: { ubus_rpc_session: \'\' }\n\t},\n\tset: { call: function(req) { return {}; } }\n'),
+		'another object\'s name': svc('ubus.publish(\'vantage.tile.tailnet\'', 'ubus.publish(\'vantage.tile.dns\''),
+		'a ubus call': svcAdd('ubus.call(\'system\', \'reboot\', {});'),
+		'a program': svcAdd('system(\'reboot\');'),
+		'the call builtin': svcAdd('call(print, null, null, \'x\');'),
+		'a file': svcAdd('readfile(\'/etc/shadow\');'),
+		'the socket itself': svc('import { connect } from \'ubus\';', 'import { connect } from \'ubus\';\nimport * as socket from \'socket\';'),
+		'the status kept whole': svc('last = tile(read());', 'last = read();'),
+		'its input read': svcAdd('let x = req.args.cmd;'),
+		'an argument handed to the read': svc('last = tile(read());', 'last = tile(read(viewed));'),
+		'no first line': tailnetService.replace(/^#![^\n]*\n/, '')
+	};
+	for (const [ name, src ] of Object.entries(SERVICE)) {
+		assert.notEqual(src, tailnetService, name + ': the mutation applies');
+		assert.throws(() => checkTailnetService(src), assert.AssertionError, name);
+	}
+	const modAdd = at(tailnetModule, '\tlet warnings = (type(st.Health) == \'array\') ? length(st.Health) : 0;\n'), mod = swap(tailnetModule);
+	const MODULE = {
+		'a second request': mod('\tif (s.send(REQUEST) !== length(REQUEST))\n', '\ts.send(\'PATCH /localapi/v0/prefs HTTP/1.0\\r\\n\\r\\n\');\n\tif (s.send(REQUEST) !== length(REQUEST))\n'),
+		'another request': mod(TAILNET_REQUEST, TAILNET_REQUEST.replace('GET /localapi/v0/status', 'POST /localapi/v0/login-interactive')),
+		'the prefs read': mod(TAILNET_REQUEST, TAILNET_REQUEST.replace('/status', '/prefs')),
+		'an Origin': mod(TAILNET_REQUEST, TAILNET_REQUEST.replace('Host: local-tailscaled.sock', 'Host: local-tailscaled.sock\\r\\nOrigin: http://192.0.2.1')),
+		'another socket': mod('const SOCK = \'/var/run/tailscale/tailscaled.sock\';', 'const SOCK = \'/tmp/other.sock\';'),
+		'a socket path assigned': modAdd('SOCK = \'/tmp/other.sock\';'),
+		'no time limit': mod('\tif (!wait(s, BUDGET_MS))\n\t\treturn fail(\'bad\');\n', ''),
+		'a longer one': mod('const BUDGET_MS = 1500;', 'const BUDGET_MS = 30000;'),
+		'an unbounded read': mod('\t\tif (length(text) > MAX_REPLY)\n\t\t\treturn fail(\'big\');\n', ''),
+		'a listener': modAdd('let l = socket.listen(\'/tmp/x.sock\');'),
+		'the login link': modAdd('let link = st.AuthURL;'),
+		'a field by a computed name': modAdd('let link = st[\'Auth\' + \'URL\'];'),
+		'another field': modAdd('let ends = self.Addrs;'),
+		'the health text': mod('let warnings = (type(st.Health) == \'array\') ? length(st.Health) : 0;', 'let warnings = (type(st.Health) == \'array\') ? length(st.Health) : 0, why = st.Health;'),
+		'any host name': mod('return (type(n.HostName) == \'string\' && match(n.HostName, RE_LABEL)) ? n.HostName : null;', 'return n.HostName;'),
+		'a looser label': mod('const RE_LABEL = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/;', 'const RE_LABEL = /^.+$/;'),
+		'a file read': modAdd('let x = readfile(\'/etc/tailscale/tailscaled.state\');'),
+		'an import': mod('import * as socket from \'socket\';', 'import * as socket from \'socket\';\nimport { readfile } from \'fs\';'),
+		'a program': modAdd('system(\'tailscale up\');')
+	};
+	for (const [ name, src ] of Object.entries(MODULE)) {
+		assert.notEqual(src, tailnetModule, name + ': the mutation applies');
+		assert.throws(() => checkTailnetModule(src), assert.AssertionError, name);
 	}
 });
 

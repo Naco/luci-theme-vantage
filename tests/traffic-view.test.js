@@ -20,7 +20,8 @@ const model = load('vantage.model');
 const fmt = load('vantage.fmt');
 
 const REPLIES = {};
-const UI = {};
+/* LuCI's menu without the UPnP page (a poll asks it: askUpnp) */
+const UI = { menu: { load: () => Promise.resolve(null) } };
 /* as LuCI's rpc.js answers a declare: a ubus status other than 0 rejects
    only with reject set, else it is the expected default ({}); a JSON-RPC
    error (-32000 no object, -32002 access denied) always rejects */
@@ -43,48 +44,16 @@ function loadView(dom) {
 	return new Function(...params, src)(...values);
 }
 
-/* a small DOM, as in view.test.js */
-class FNode {
-	constructor(tag) {
-		this.tag = tag; this.attrs = {}; this.childNodes = []; this.on = {}; this.text = null;
-		this.style = { setProperty(k, v) { this[k] = v; } };
-		const self = this;
-		this.classList = {
-			add(c) { const l = (self.attrs.class || '').split(' ').filter(Boolean); if (!l.includes(c)) l.push(c); self.attrs.class = l.join(' '); },
-			remove(c) { self.classList.toggle(c, false); },
-			toggle(c, on) { const l = (self.attrs.class || '').split(' ').filter(x => x && x !== c); if (on) l.push(c); self.attrs.class = l.join(' '); },
-			contains(c) { return (self.attrs.class || '').split(' ').includes(c); }
-		};
-	}
-	get children() { return this.childNodes.filter(n => n instanceof FNode); }
-	getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
-	setAttribute(k, v) { this.attrs[k] = String(v); }
-	appendChild(n) { this.childNodes.push(n); return n; }
-	get textContent() { return this.text != null ? this.text : this.childNodes.map(n => typeof n === 'string' ? n : n.textContent).join(''); }
-	all() { return [ this ].concat(...this.children.map(c => c.all())); }
-	find(cls) { return this.all().filter(n => (n.attrs.class || '').split(' ').includes(cls)); }
-	html() {
-		const a = Object.keys(this.attrs).sort().map(k => ' ' + k + '=' + JSON.stringify(this.attrs[k])).join('');
-		return '<' + this.tag + a + '>' + (this.text != null ? JSON.stringify(this.text) : '') + this.childNodes.map(n => typeof n === 'string' ? JSON.stringify(n) : n.html()).join('') + '</' + this.tag + '>';
-	}
-}
-function append(n, ch) { [].concat(ch).forEach(c => { if (c instanceof FNode) n.appendChild(c); else if (c != null) n.childNodes.push(String(c)); }); }
-const dview = loadView({ content(el, ch) { el.childNodes = []; el.text = null; append(el, ch); } });
+const { FNode, append, fdom, withFakeDom: baseFakeDom } = require('./dom-stub');
+const dview = loadView(fdom);
 const view = loadView();
 function withFakeDom(fn) {
-	const saved = { E: global.E, document: global.document, window: global.window, L: global.L };
-	global.E = (tag, attrs, children) => {
-		const n = new FNode(tag);
-		for (const [ k, v ] of Object.entries(attrs || {})) if (typeof v === 'function') n.on[k] = v; else if (v != null) n.setAttribute(k, v);
-		if (Array.isArray(children)) append(n, children);
-		else if (children != null) n.innerHTML = String(children);
-		return n;
-	};
-	global.document = { createElementNS: (ns, tag) => new FNode(tag) };
-	global.window = { matchMedia: () => ({ matches: true }) };
-	global.L = { url: (...p) => '/cgi-bin/luci/' + p.join('/') };
-	try { return fn(); }
-	finally { Object.assign(global, saved); }
+	return baseFakeDom(() => {
+		const savedL = global.L;
+		global.L = { url: (...p) => '/cgi-bin/luci/' + p.join('/') };
+		try { return fn(); }
+		finally { if (savedL === undefined) delete global.L; else global.L = savedL; }
+	});
 }
 const tree = list => { const n = new FNode('x'); append(n, list); return n; };
 
@@ -255,8 +224,11 @@ test('traffic view: a read given twice keeps its rates; a failed call keeps them
 	assert.deepEqual(stuck.listRate(printer), { rx: 1600, tx: 16000 });
 	/* a slow plugin's every (2 minutes) or this page's slow poll (Low-power router, 30 s): the same read is usual that long */
 	const slow = page(m, [ ANSWER(1000, 0, { every: 120000 }), ANSWER(121000, 1, { every: 120000 }) ]);
-	now += 240000;
-	slow.noteTraffic(ANSWER(121000, 1, { every: 120000 }));
+	/* the same read at each of this page's polls, 5 s apart (no poll at all that long is a gap: below) */
+	for (let k = 0; k < 48; k++) {
+		now += 5000;
+		slow.noteTraffic(ANSWER(121000, 1, { every: 120000 }));
+	}
 	assert.notEqual(slow.listRate(printer), null, 'twice a slow every: kept');
 	now += 1;
 	slow.noteTraffic(ANSWER(121000, 1, { every: 120000 }));
@@ -280,6 +252,30 @@ test('traffic view: a read given twice keeps its rates; a failed call keeps them
 	/* accounting off: no rate, and the details say why */
 	const off = page(m, [ ANSWER(1000, 0, { acct: false, hosts: [] }) ]);
 	assert.ok(details(off, printer).includes('Not counted per device on a shared portConnection accounting is off on this router: per-device traffic counts nothing'));
+}));
+
+/* A hidden tab (no poll runs) or a poll that ran late: no answer for 30 s.
+   The first one after it is judged by the times before it: the last are
+   out of date, so it is a base, not a rate over the gap; the next one
+   gives a rate of its own */
+test('traffic view: after 30 s without an answer, the first one is a base, not a rate over the gap; the next gives one', t => withFakeDom(() => {
+	const saved = Date.now;
+	let now = 1e12;
+	Date.now = () => now;
+	t.after(() => { Date.now = saved; });
+	const m = routerModel(null), printer = host(m, PRINTER);
+	const self = page(m, [ ANSWER(1000, 0) ]);
+	now += 5000;
+	self.noteTraffic(ANSWER(6000, 1));
+	assert.deepEqual(self.listRate(printer), { rx: 1600, tx: 16000 });
+	/* 30 s without a call; meanwhile the printer moved ten times as much as before */
+	now += 30000;
+	self.noteTraffic(ANSWER(36000, 61));
+	assert.equal(self.listRate(printer), null, 'a base: not 16 and 160 kbit/s averaged over the 30 s');
+	assert.equal(live(self, printer).textContent, fmt.DASH);
+	now += 5000;
+	self.noteTraffic(ANSWER(41000, 62));
+	assert.deepEqual(self.listRate(printer), { rx: 1600, tx: 16000 }, 'the next: a rate over its own 5 s');
 }));
 
 /* Without the package or its group: what view.test.js checks for a shared port, and the very same list cells and details */
@@ -436,3 +432,14 @@ test('traffic view: load() asks about the group once, in its own batch, and keep
 		for (const k of Object.keys(REPLIES)) delete REPLIES[k];
 	}
 });
+
+test('traffic view: no consumer skips both polling paths and clears a previous rate baseline', async () => polls(true, async c => {
+	c.self.m = { wiredHosts: [], uplinks: [] };
+	c.self.st = { trafficPrev: {}, trafficRates: {}, traffic: { every: 2000 } };
+	for (let i = 0; i < 12; i++) { await c.self.fetch(); c.self.takeTraffic(true); c.t += 5000; }
+	assert.equal(c.asked, 0);
+	assert.equal(c.self.st.trafficPrev, null);
+	c.self.m = routerModel();
+	await c.self.fetch();
+	assert.equal(c.asked, 1, 'a shared host appeared');
+}));
