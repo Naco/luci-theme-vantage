@@ -7,6 +7,138 @@ packages are listed at
 <https://github.com/anothaDev/luci-theme-vantage/releases> and in the
 [signed repositories](https://anothadev.github.io/luci-theme-vantage/).
 
+## 1.4.1 - 2026-12-20
+
+- **Pick the provider tiles** (#308). With tiles from more than three
+  packages, Customize now lists them all and lets you choose which three
+  show. Only those are polled. Until you choose, the first three by ID
+  show as before. A chosen one that is missing keeps its place.
+- **Firewall Overview** (#321). When a side router shares its only
+  active LAN with a private upstream gateway, masquerading alone no
+  longer marks that LAN as exposed to the internet. Check the upstream
+  firewall for IPv4 and IPv6. Input warnings now explain how changing
+  the policy can block access to LuCI and SSH.
+- **[Browser demo](https://anothadev.github.io/luci-theme-vantage/demo/)** (#327).
+  Try four simulated networks, open a client or inspect firewall rules
+  without installing anything. The website also lets you choose add-ons
+  and copy the install commands for your OpenWrt version.
+
+## 1.4.0 - 2026-12-18
+
+- **Navigation.** Click a category to open or close it. Click the arrow
+  beside a page for its subpages and LuCI tabs. In the expanded sidebar,
+  use the star to pin a page and × to remove it. Pins stay in this browser.
+  Submenus have the same row height as their parents. Stars and arrows
+  line up at the edge. The × appears on hover or keyboard focus and stays
+  visible on touch. Backup/Firmware has a shorter sidebar label.
+  An expanded destination stays open when you follow a link. A spinner
+  holds the arrow's place until LuCI confirms the available tabs.
+  On supporting browsers the rail and top bar stay visible between pages.
+- **Appearance.** Open the gear for Display, Dashboard and Updates.
+  Dashboard appears when you have access to it. Its Client rates help
+  opens on demand. The daily update check stays off by default and
+  applies only to this browser.
+- **Tabs.** The selection glides between page and form tabs, Appearance
+  options and client filters. Panels stay legible while switching.
+  Quick page loads skip the spinner. On slower loads, Dashboard and
+  Status Overview show placeholders for their cards and rows. Other
+  views show a larger ring and Loading centred in the content area.
+  Reduced motion and Low-power router keep the switch instant.
+- **More device icons** (#304). Pick from 35 device icons and 36 port
+  icons, including NAS, smart plugs, network switches and appliances.
+  The picker shows each icon's name. Automatic guesses are unchanged.
+- **Multi-WAN route weights** (#270, #292). WAN cards show the kernel's
+  relative IPv4 weights when each next hop matches one active uplink.
+  A failed lookup or an ambiguous match hides the weights. Vendor
+  policy settings and measured traffic shares may differ.
+- **WAN failover.** When a secondary line takes over while the dashboard
+  is open, it keeps showing its own address even if its name lacks “wan”.
+  A new page with only one route still uses the normal gateway rules.
+- **Paired AP diagnostics** (#307, #309). The Clients list and drawer
+  flag a Wi-Fi 4 link observed in both directions on a Wi-Fi 6 or 7
+  radio. The drawer shows sent, retry and failure counts, channel
+  width and radio transmit power when available.
+  The failure rate contributes to the experience score when both counts
+  are known. Update the dashboard and the access points add-on on the
+  router, and the add-on on each AP you want to test.
+
+## 1.3.9 - 2026-12-17
+
+- **Update Vantage from LuCI** (#291). The optional
+  `luci-app-vantage-updater` adds System → Vantage Updates for
+  administrators. Review the installed packages and available versions
+  before upgrading from your configured signed repository. Each check
+  replaces the previous confirmation, including in other tabs. If the
+  package list changes, check again. The add-on has its own admin-only
+  permission group. The theme and dashboard gain no package-manager
+  permissions.
+- **Update shortcuts in Appearance.** A new release notice can open the
+  updater or Software. Copy upgrade command handles file-installed apk
+  packages as well as repository installs.
+- **Dashboard fixes.** The dashboard stays usable when the browser
+  cannot draw the network background (#297). An unreadable UPnP reply
+  is retried on the next poll (#293). On bridges without VLAN filtering,
+  wired clients can be placed by address (#284).
+- **Network path.** Secondary WAN lines show live rates and the physical
+  link speed is available sooner (#276). The gateway and device labels
+  keep their space on narrower screens (#281, #282).
+- **Theme fixes.** The Software disk meter fills its row (#294).
+  Focused fields keep their outline in forced colours (#279), and the
+  Back button has a Persian translation (#289).
+- **All clients in one list** (#287). On a device with Wi-Fi and wired
+  clients, the Clients tile has an All tab beside Wi-Fi and Wired: both
+  kinds in one list under Device, Link, Network, Live and Seen, one
+  search over both. Wi-Fi stays the tab it opens on. In All, "wifi" and
+  "wired" in the search box narrow it to one kind. Everywhere in the
+  Clients search, a MAC address is found without its colons, with
+  dashes or in dotted groups (`00005e005333`, `00-00-5E-00-53-33`; four
+  digits at least), and a station is found by the name of its network
+  as a wired host already was.
+- **Hide details for screenshots.** A button beside Customize covers
+  client names, the hostname, MAC and IP addresses, SSIDs, access point
+  names and addresses, WireGuard peers, UPnP hosts and descriptions,
+  and the Clients search text. Solid blocks keep the layout in place
+  while identifying tooltips are hidden. The browser remembers the
+  setting, and the firewall overview honours it.
+  The theme's header and the command palette are not covered.
+- **Why did it restart?** When the kernel kept the end of its log from a
+  panic or an oops in pstore (`/sys/fs/pstore`, ramoops on most
+  routers), the System tile names the last crash ("Last crash: <date> ·
+  Kernel oops in <function> [<module>]"), the device's details show its
+  time, cause and function, and a Restart warning joins the health
+  cards for the first day after a crash restarted the router. The
+  dashboard's plugin has a new read method, `luci.vantage crash`, in the
+  read group `luci-app-vantage` (an ACL change): it reads the records on
+  the router and answers only the kind, the panic's reason, the function
+  and its module, each checked, and the record's time; never the log
+  itself, which holds addresses, MACs and SSIDs.
+- **Open the router from the home screen like an app.** The theme ships a
+  web app manifest (`luci-static/vantage/manifest.json`, the name
+  "OpenWrt", LuCI as the start page, standalone display) with icons drawn
+  from its logo (192 and 512 px, a maskable 512 px one, and a 180 px
+  `apple-touch-icon` for iOS), linked from every page. Added to a phone's
+  home screen or installed from a desktop browser, the router opens in a
+  window of its own; on a logged-in page iOS offers the router's hostname
+  as the icon's name. Such a window has no browser back button, so the
+  top bar gets one; the browser's bars take the page's colour, light or
+  dark as picked; the bars and the page keep clear of a phone's notch
+  (also in a normal tab on its side). Browsers offer to install only over
+  HTTPS (`docs/INSTALL.md`, Open from the home screen). No service worker:
+  nothing of the router is kept offline.
+
+## 1.3.8 - 2026-12-13
+
+- **Wired-only devices with payload-free empty ubus replies** (#271,
+  [@ok8688](https://github.com/ok8688)). When OpenWrt's `uhttpd-mod-ubus`
+  serializes an empty top-level ubus table (`luci.vantage wireless` on a
+  device with no radios or `/etc/config/wireless`, or `luci-rpc
+  getHostHints` with no hosts) as `{"result":[0]}` with no second
+  element, LuCI's `rpc.js` resolves the call to `0` (`UBUS_STATUS_OK`).
+  Top-level `reject: true` table calls now normalize `0` (and
+  `undefined`) to `{}` while keeping non-zero ubus errors and malformed
+  payloads as failures, restoring the wired-only layout and its network
+  path interfaces (`lan`, WireGuard, VLANs).
+
 ## 1.3.7 - 2026-12-13
 
 - **Wired-only devices without wireless config** (#265,

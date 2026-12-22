@@ -39,7 +39,10 @@
  *   vlan, vid and ports only (luci.vantage wired, behind a switch), and
  *   imports nothing but uci, ubus, fs's lsdir and readfile, which it
  *   calls on paths under /sys/class/thermal (luci.vantage thermal), on
- *   the bridges' brforward and on /etc/board.json only, fs's access, on
+ *   the bridges' brforward, on /etc/board.json and on the dmesg records
+ *   in /sys/fs/pstore only (luci.vantage crash, whose reply holds checked
+ *   fields of a record, never its text; fs's stat for a record's mtime
+ *   only), fs's access, on
  *   an interface's phy80211 link and on whether a device has a brforward
  *   (is a bridge) only, each at its own place, rtnl for one read-only dump of the bridge
  *   forwarding database and one of each family's neighbours, IPv4 and
@@ -90,7 +93,8 @@
  *   only from the session's own ACL (rpcd's `session access` without an
  *   object, declared once in one exact form without parameters and
  *   called once), never another LuCI or OpenWrt object. Those ids are
- *   tileIds' (its text pinned), handed as they are to askTile, its one
+ *   tileIds' (its text pinned), narrowed at most by the viewer's pick
+ *   (tilesPicked, pinned too) and handed as they are to askTile, its one
  *   caller, which hands its id to the call unchanged. No group of the
  *   dashboard or the add-on mentions a `vantage.tile.` object or a
  *   `vantage-tile-` group: a provider's package ships its own;
@@ -275,7 +279,7 @@ const READ_UBUS = {
 	'luci': [ 'getSwconfigPortState' ],
 	/* stations: a qcawificfg80211 radio's station counters, one
 	   GET_STATION a station (its driver answers no station dump) */
-	'luci.vantage': [ 'routes', 'stations', 'survey', 'thermal', 'wired', 'wireless' ],
+	'luci.vantage': [ 'crash', 'routes', 'stations', 'survey', 'thermal', 'wired', 'wireless' ],
 	/* the app's executable plugin: a DSA switch chip's own byte counters,
 	   ethtool -S on each of the device's DSA ports (#156; PORTS_* below) */
 	'luci.vantage.ports': [ 'counters' ],
@@ -360,9 +364,13 @@ const TILE_ASK = '\t\ts.call = tileCall(id).then(';
 const TILE_IDS = "function tileIds(acl) {\n\tvar ubus = acl && typeof acl === 'object' && !Array.isArray(acl) ? acl.ubus : null, out = [];\n" +
 	"\tif (!ubus || typeof ubus !== 'object' || Array.isArray(ubus)) return out;\n\tObject.keys(ubus).forEach(function(obj) {\n" +
 	"\t\tif (TILE_OBJ.test(obj) && Array.isArray(ubus[obj]) && ubus[obj].indexOf('status') >= 0) out.push(obj.slice(13));\n" +
-	"\t});\n\treturn out.sort().slice(0, layout.EXTRA_MAX);\n}\n";
-const TILE_IDS_TO_ASK = "\t\treturn this.tilesMay.then(function(ids) {\n\t\t\tself.tileIds = ids;\n" +
-	"\t\t\tvar now = Date.now(), asks = ids.map(function(id) { return self.askTile(id, now); }).filter(Boolean);\n";
+	"\t});\n\treturn out.sort();\n}\n";
+/* the pick under Customize (#308) only ever narrows them */
+const TILES_PICKED = "function tilesPicked(ids, pick) {\n" +
+	"\treturn (pick ? ids.filter(function(id) { return pick.indexOf(id) >= 0; }) : ids).slice(0, layout.EXTRA_MAX);\n}\n";
+const TILE_IDS_TO_ASK = "\t\treturn this.tilesMay.then(function(ids) {\n\t\t\tself.tileAll = self.tilesMay ? ids : null;\n" +
+	"\t\t\tself.tileIds = tilesPicked(ids, self.tilePick);\n" +
+	"\t\t\tvar now = Date.now(), asks = self.tileIds.map(function(id) { return self.askTile(id, now); }).filter(Boolean);\n";
 const TILE_ASK_DEF = '\taskTile: function(id, now) {';
 const TILE_ASK_HEAD = TILE_ASK_DEF + "\n\t\tvar self = this, ts = this.tileState || (this.tileState = Object.create(null));\n" +
 	"\t\tvar s = ts[id] || (ts[id] = { off: false, answered: false, last: null, failed: false, fails: 0, wait: null, call: null });\n" +
@@ -565,7 +573,7 @@ test('the plugin registers exactly the granted luci.vantage methods, writes conf
 	for (const g of Object.values(acl)) for (const kind of [ 'read', 'write' ])
 		for (const m of ((g[kind] || {}).ubus || {})[PLUGIN_OBJECT] || []) granted.add(m);
 	assert.deepEqual(methods, [ ...granted ].sort());
-	assert.deepEqual(methods, [ 'routes', 'set_alias', 'set_port', 'set_quiet', 'stations', 'survey', 'thermal', 'wired', 'wireless' ]);
+	assert.deepEqual(methods, [ 'crash', 'routes', 'set_alias', 'set_port', 'set_quiet', 'stations', 'survey', 'thermal', 'wired', 'wireless' ]);
 	assert.ok(pairs(acl[READ_GROUP].read.ubus).has(PLUGIN_OBJECT + ' wireless'));
 	assert.ok(pairs(acl[READ_GROUP].read.ubus).has(PLUGIN_OBJECT + ' thermal'));
 	assert.ok(pairs(acl[WRITE_GROUP].write.ubus).has(PLUGIN_OBJECT + ' set_alias'));
@@ -590,7 +598,7 @@ function checkPluginSource(src) {
 		'import * as nl80211 from \'nl80211\';',
 		'import { cursor } from \'uci\';',
 		'import { connect } from \'ubus\';',
-		'import { access, lsdir, readfile } from \'fs\';'
+		'import { access, lsdir, readfile, stat } from \'fs\';'
 	]);
 	const word = /\b(system|popen|exec|require|loadfile|loadstring|include|render|writefile|unlink|global)\b/.exec(src);
 	assert.equal(word, null, word && `"${word[1]}" is banned in the plugin, as a word${REWORD}`);
@@ -601,19 +609,55 @@ function checkPluginSource(src) {
 	   brforward of its own (access: a Wi-Fi interface, a bridge), and of
 	   the names' own config: its file's text, compared and never passed
 	   on (whether someone wrote it between a change's read and its
-	   commit), and whether its override is there (access) */
+	   commit), and whether its override is there (access); and the
+	   kernel's crash records in pstore (luci.vantage crash): listed, each
+	   dmesg record read up to PSTORE_MAX and its mtime taken (stat) */
 	assert.match(src, /^const THERMAL = '\/sys\/class\/thermal';$/m);
 	assert.match(src, /^const NET = '\/sys\/class\/net';$/m);
 	assert.match(src, /^const BOARD = '\/etc\/board\.json';$/m);
-	const fsCalls = [ ...src.matchAll(/\b(lsdir|readfile|access)\(([^,)]*)/g) ].map(m => m[1] + '(' + m[2]);
-	assert.ok(fsCalls.length >= 6, 'found the fs calls');
-	for (const c of fsCalls) assert.match(c, /^(lsdir\(THERMAL$|readfile\(THERMAL \+ '\/' \+ n \+ '\/(temp|type)'|lsdir\(NET$|readfile\(NET \+ '\/' \+ n \+ '\/brforward'|readfile\(BOARD|readfile\(CONFIG_FILE|access\(CONFIG_OVERRIDE|access\(NET \+ '\/' \+ dev \+ '\/phy80211'|access\(NET \+ '\/' \+ d \+ '\/(brforward|phy80211)')$/, c);
+	assert.match(src, /^const PSTORE = '\/sys\/fs\/pstore';$/m);
+	const fsCalls = [ ...src.matchAll(/\b(lsdir|readfile|access|stat)\(([^,)]*)/g) ].map(m => m[1] + '(' + m[2]);
+	assert.ok(fsCalls.length >= 9, 'found the fs calls');
+	for (const c of fsCalls) assert.match(c, /^(lsdir\(THERMAL$|readfile\(THERMAL \+ '\/' \+ n \+ '\/(temp|type)'|lsdir\(NET$|readfile\(NET \+ '\/' \+ n \+ '\/brforward'|readfile\(BOARD|readfile\(CONFIG_FILE|access\(CONFIG_OVERRIDE|access\(NET \+ '\/' \+ dev \+ '\/phy80211'|access\(NET \+ '\/' \+ d \+ '\/(brforward|phy80211)'|lsdir\(PSTORE$|readfile\(PSTORE \+ '\/' \+ n$|stat\(PSTORE \+ '\/' \+ n)$/, c);
+	/* pstore: only the dmesg records' names, at most MAX_RECORDS of them
+	   and PSTORE_MAX bytes each; stat only for the record's mtime */
+	assert.deepEqual([ ...src.matchAll(/^.*\b(PSTORE|stat)\b.*$/gm) ].map(m => m[0].trim()).filter(l => !l.startsWith('//')), [
+		'import { access, lsdir, readfile, stat } from \'fs\';',
+		"const PSTORE = '/sys/fs/pstore';",
+		'let names = lsdir(PSTORE);',
+		"let rec = readfile(PSTORE + '/' + n, PSTORE_MAX);",
+		"let at = stat(PSTORE + '/' + n)?.mtime;"
+	], `"PSTORE" and "stat" may appear only on the import, the definition and crash()'s three calls${REWORD}`);
+	assert.match(src, /^const PSTORE_MAX = 131072; /m);
+	assert.match(src, /^const RE_RECORD = \/\^dmesg-\[a-z0-9\]\{1,16\}-\[0-9\]\{1,3\}\$\/;$/m);
+	assert.ok(src.includes('\tfor (let n in slice(sort(filter(names ?? [], n => match(n, RE_RECORD))), 0, MAX_RECORDS)) {\n'), 'the records read: dmesg names, MAX_RECORDS of them');
+	/* a record's text never leaves crash_record(), which answers fields that
+	   each pass their rule; crash() passes on those fields, by name */
+	assert.deepEqual([ ...src.matchAll(/^.*\brec\b.*$/gm) ].map(m => m[0].trim()).filter(l => !l.startsWith('//')), [
+		'function crash_record(rec) {',
+		"let lines = split(rec, '\\n');",
+		"let rec = readfile(PSTORE + '/' + n, PSTORE_MAX);",
+		'if (rec == null)',
+		'let c = crash_record(rec);'
+	], `"rec" (a record as read) may appear only where it is read and parsed${REWORD}`);
+	assert.ok(src.includes("\treturn { kind: kind ?? 'panic', reason: match(panic, RE_REASON) ? panic : '', fn: match(fn, RE_FN) ? fn : '', module: match(mod, RE_MODULE) ? mod : '' };\n"),
+		'crash_record() answers its four checked fields');
+	assert.ok(src.includes("\t\tpush(out, { name: n, at: (type(at) == 'int') ? at : null, kind: c.kind, reason: c.reason, fn: c.fn, module: c.module });\n"),
+		'crash() passes on those fields');
+	assert.ok(src.includes("\treturn { pstore: names != null, now: time(), crashes: slice(out, 0, MAX_CRASHES) };\n"), 'crash() answers those and the clock');
+	assert.deepEqual([ ...src.matchAll(/^.*\blines\b.*$/gm) ].map(m => m[0].trim()).filter(l => !l.startsWith('//')), [
+		"let lines = split(rec, '\\n');",
+		'for (let i = length(lines) - 1; i >= 0 && (kind == null || panic == null || pc == null); i--) {',
+		'let l = lines[i];'
+	], `"lines" may appear only in crash_record()${REWORD}`);
+	for (const re of [ "const RE_REASON = /^[A-Za-z0-9 _.,:()\\/'!=-]{1,120}$/;", 'const RE_FN = /^[A-Za-z0-9_.]{1,64}$/;', 'const RE_MODULE = /^[A-Za-z0-9_]{1,64}$/;' ])
+		assert.ok(src.split('\n').includes(re), 'the field rule ' + re);
 	/* each check at its own place: the override's in write_names(), before any change of the names; the
 	   neighbours' two in plain_dev(), which only neighbours() calls, on a
 	   device's name and the name before its first dot, and the one of cfg80211_dev(), which the survey and
 	   the stations call for the interface asked about before anything else */
 	assert.deepEqual([ ...src.matchAll(/^.*\baccess\b.*$/gm) ].map(m => m[0].trim()), [
-		'import { access, lsdir, readfile } from \'fs\';',
+		'import { access, lsdir, readfile, stat } from \'fs\';',
 		'if (access(CONFIG_OVERRIDE))',
 		"return !access(NET + '/' + d + '/brforward') && !access(NET + '/' + d + '/phy80211');",
 		"return netdev(dev) && dev != '.' && dev != '..' && access(NET + '/' + dev + '/phy80211');"
@@ -747,7 +791,7 @@ test('the plugin source rules catch writes, other configs and calls, and names p
 		'renamed import': add('let w = rw(); w.set(\'wireless\', \'x\', \'encryption\', \'none\'); w.commit(\'wireless\');')
 			.replace('import { cursor } from \'uci\';', 'import { cursor, cursor as rw } from \'uci\';'),
 		'second import': plugin.replace('import { connect } from \'ubus\';', 'import { connect } from \'ubus\';\nimport * as u from \'uci\';'),
-		'fs write': plugin.replace('import { access, lsdir, readfile } from \'fs\';', 'import { access, lsdir, readfile, writefile } from \'fs\';'),
+		'fs write': plugin.replace('import { access, lsdir, readfile, stat } from \'fs\';', 'import { access, lsdir, readfile, stat, writefile } from \'fs\';'),
 		'cursor by reference': add('let mk = cursor; mk().commit(WIRELESS);'),
 		'cursor on a directory': plugin.replace('let uci = cursor();', 'let uci = cursor(\'/etc/init.d\');'),
 		'third cursor': add('let w = cursor(); w.load(\'network\');'),
@@ -810,6 +854,15 @@ test('the plugin source rules catch writes, other configs and calls, and names p
 		'station MAC not normalised': plugin.replace('let mac = norm_mac(m);', 'let mac = m;'),
 		'station on another interface': plugin.replace('\t\tasked[mac] = true;\n', '\t\tasked[mac] = true;\n\t\tdev = \'phy0-ap0\';\n'),
 		'interface dump with a message': plugin.replace('nl80211.const.NL80211_CMD_GET_INTERFACE, nl80211.const.NLM_F_DUMP);', 'nl80211.const.NL80211_CMD_GET_INTERFACE, nl80211.const.NLM_F_DUMP, { dev: \'phy0-ap0\' });'),
+		'stat elsewhere': add('let st = stat(\'/etc/shadow\');'),
+		'stat by reference': add('let s3 = stat;'),
+		'another pstore record read': plugin.replace("let rec = readfile(PSTORE + '/' + n, PSTORE_MAX);", "let rec = readfile(PSTORE + '/../../../etc/shadow', PSTORE_MAX);"),
+		'a record read whole': plugin.replace("let rec = readfile(PSTORE + '/' + n, PSTORE_MAX);", "let rec = readfile(PSTORE + '/' + n);"),
+		'any name in pstore read': plugin.replace('filter(names ?? [], n => match(n, RE_RECORD))', 'names ?? []'),
+		'pstore elsewhere': plugin.replace("const PSTORE = '/sys/fs/pstore';", "const PSTORE = '/etc';"),
+		'the record passed on': plugin.replace('kind: c.kind, reason: c.reason,', 'kind: c.kind, log: rec, reason: c.reason,'),
+		'the reason unchecked': plugin.replace("reason: match(panic, RE_REASON) ? panic : ''", 'reason: panic'),
+		'the reason\'s rule widened': plugin.replace("const RE_REASON = /^[A-Za-z0-9 _.,:()\\/'!=-]{1,120}$/;", 'const RE_REASON = /^.*$/;'),
 		'access elsewhere': add('let seen = access(\'/etc/shadow\');'),
 		'access by reference': add('let a = access;')
 	};
@@ -1199,8 +1252,8 @@ function tileProblems(srcs) {
 		   read's ids handed as they are to askTile, its one caller; the
 		   read itself (tilesMay) set and used there only; askTile's id
 		   handed to the call unchanged */
-		if (dash && text.includes(TILE_IDS)) idsWhole++;
-		for (const name of [ 'tileIds', 'tileCall' ]) {
+		if (dash && text.includes(TILE_IDS + '\n') && text.includes(TILES_PICKED)) idsWhole++;
+		for (const name of [ 'tileIds', 'tilesPicked', 'tileCall' ]) {
 			const defs = (text.match(new RegExp('\\bfunction\\s+' + name + '\\b', 'g')) || []).length;
 			if (defs !== (dash ? 1 : 0)) out.push(`${file}: ${defs} definitions of ${name}`);
 			for (const m of text.matchAll(new RegExp('(?:^|[^.\\w$])' + name + '\\s*=(?!=)', 'g'))) out.push(`${file}: ${name} assigned: ${m[0].trim()}`);
@@ -1725,7 +1778,7 @@ test('switch counters: of the dashboard\'s and the theme\'s files, the plugin al
 	assert.notDeepEqual(plus('luci-app-vantage/root/usr/libexec/rpcd/luci.vantage.x', '#!/usr/bin/ucode\nprint(1);\n').libexec, found.libexec);
 	/* luci.vantage, inside rpcd: its own rules still refuse every way to a program */
 	for (const [ what, src ] of [
-		[ 'popen', plugin.replace('import { access, lsdir, readfile } from \'fs\';', 'import { access, lsdir, popen, readfile } from \'fs\';') ],
+		[ 'popen', plugin.replace('import { access, lsdir, readfile, stat } from \'fs\';', 'import { access, lsdir, popen, readfile, stat } from \'fs\';') ],
 		[ 'system', plugin.replace('\tlet wl = cursor();\n', '\tlet wl = cursor();\n\tsystem([ \'/usr/sbin/ethtool\', \'-S\', \'lan1\' ]);\n') ],
 		[ 'uloop', plugin.replace('import { connect } from \'ubus\';', 'import { connect } from \'ubus\';\nimport * as uloop from \'uloop\';') ]
 	]) {
@@ -2222,6 +2275,8 @@ const REPORT_PINS = [
 		'if (!locked)',
 		'if (!locked)',
 		'if (type(services?.dropbear?.instances) != \'object\' || vaps.forced_listener(services))',
+		'...vaps.radio_mode(i.htmode, i.txpower) });',
+		'...vaps.frame_counts(s.tx?.packets, s.tx?.retries, s.tx?.failed, dry)',
 		'for (let d in (lsdir(NET) ?? [])) {',
 		'let m = netdev(d) ? norm_mac(trim(readfile(NET + \'/\' + d + \'/address\', 64) ?? \'\')) : null;',
 		'let self = lan ? norm_mac(trim(readfile(NET + \'/\' + lan + \'/address\', 64) ?? \'\')) : null;',
@@ -2305,6 +2360,9 @@ test('add-on: the report reads and prints, and changes nothing but its own lock 
 	assert.ok(reportSrc.includes(at), 'insertion point');
 	const add = code => reportSrc.replace(at, at + code + '\n');
 	const MUTANTS = {
+		'raw radio mode': reportSrc.replace('...vaps.radio_mode(i.htmode, i.txpower)', 'htmode: i.htmode'),
+		'raw transmit power': reportSrc.replace('...vaps.radio_mode(i.htmode, i.txpower)', '...vaps.radio_mode(i.htmode), txpower: i.txpower'),
+		'raw transmission data': reportSrc.replace('...vaps.frame_counts(s.tx?.packets, s.tx?.retries, s.tx?.failed, dry)', 'tx: s.tx'),
 		'a write': reportSrc.replace('import { access, lsdir, lstat, mkdir, open, readfile } from \'fs\';', 'import { access, lsdir, lstat, mkdir, open, readfile, writefile } from \'fs\';'),
 		'the command asked for': reportSrc.replace('getenv(\'SSH_CLIENT\')', 'getenv(\'SSH_ORIGINAL_COMMAND\')'),
 		'a revoked router still answered': reportSrc.replace('\tif (!held)\n\t\texit(1);\n', ''),
@@ -2556,7 +2614,7 @@ const MODULE_PINS = [
 	[ '\\b(?:own_file|st)\\b', [
 		'function own_file(st, uid) {',
 		'return type(st) == \'object\' && st.type == \'file\' && (st.uid === 0 || (type(uid) == \'int\' && st.uid === uid));',
-		'export { MAX_APS, MAX_ROUTERS, MAX_CODE, COMMENT, key, name, name_of, id, addr, mac, net, port, router_code, ap_code, parse_router, parse_ap, auth_line, parse_auth_line, forced_listener, aps, network_of, net_of, network_named, find_addrs, next_addr, own_file, fetch_error, state, moved, band, parseable, normalize, view };'
+		'export { MAX_APS, MAX_ROUTERS, MAX_CODE, COMMENT, key, name, name_of, id, addr, mac, net, port, router_code, ap_code, parse_router, parse_ap, auth_line, parse_auth_line, forced_listener, aps, network_of, net_of, network_named, find_addrs, next_addr, own_file, fetch_error, state, moved, band, parseable, radio_mode, frame_counts, normalize, view };'
 	] ],
 	[ '\\b(?:KEY_OPTIONS|COMMENT|RE_TAIL|ED25519|key_id|auth_line|parse_auth_line)\\b', [
 		'const ED25519 = \'ssh-ed25519\';',
@@ -2575,7 +2633,7 @@ const MODULE_PINS = [
 		'if (length(f) != 4 || f[0] != KEY_OPTIONS || f[1] != ED25519 || !key(f[2]) || substr(f[3], 0, length(COMMENT)) != COMMENT)',
 		'let rest = split(substr(f[3], length(COMMENT)), \'+\');',
 		'return (length(rest) == 2 && name(rest[0]) && rest[1] === key_id(f[2])) ? { key: f[2], name: rest[0], comment: f[3] } : null;',
-		'export { MAX_APS, MAX_ROUTERS, MAX_CODE, COMMENT, key, name, name_of, id, addr, mac, net, port, router_code, ap_code, parse_router, parse_ap, auth_line, parse_auth_line, forced_listener, aps, network_of, net_of, network_named, find_addrs, next_addr, own_file, fetch_error, state, moved, band, parseable, normalize, view };'
+		'export { MAX_APS, MAX_ROUTERS, MAX_CODE, COMMENT, key, name, name_of, id, addr, mac, net, port, router_code, ap_code, parse_router, parse_ap, auth_line, parse_auth_line, forced_listener, aps, network_of, net_of, network_named, find_addrs, next_addr, own_file, fetch_error, state, moved, band, parseable, radio_mode, frame_counts, normalize, view };'
 	] ]
 ];
 /* which dropbear listener runs a command of its own for root: the plugin (before it writes a key) and the report (before it
@@ -2689,7 +2747,7 @@ function trafficProblems(srcs) {
 		if (dash) {
 			if (!text.includes(TRAFFIC_PROBE)) out.push(`${file}: the probe is not the last of load()'s batch`);
 			if (JSON.stringify(flags) !== JSON.stringify([
-				'return { board: r[1] || {}, canWrite: r[2] === true, mdns: r[4], raw: r[5], canRdns: r[6] === true, canTraffic: r[8] === true };',
+				'return { board: r[1] || {}, canWrite: r[2] === true, mdns: r[4], raw: r[5], canRdns: r[6] === true, crash: r[7], canTraffic: r[9] === true };',
 				'if (slow && this.canTraffic && !this.trafficCall && !(now < this.trafficNext))',
 				'this.canTraffic = data.canTraffic === true;'
 			])) out.push(`${file}: canTraffic: ${flags.join(' | ')}`);
@@ -3144,6 +3202,175 @@ test('tailscale: the service and module rules catch each breach', () => {
 	}
 });
 
+/* ------------------------------------------- luci-app-vantage-updater */
+
+const UPDATER_PKG = path.resolve(process.env.VANTAGE_UPDATER_PKG || path.join(__dirname, '..', 'luci-app-vantage-updater'));
+const updaterFile = rel => fs.readFileSync(path.join(UPDATER_PKG, rel), 'utf8');
+const UPDATER_GROUP = 'luci-app-vantage-updater';
+const UPDATER_OBJECT = 'luci.vantage.updater';
+const updaterAcl = JSON.parse(updaterFile('root/usr/share/rpcd/acl.d/luci-app-vantage-updater.json'));
+const updaterMenu = JSON.parse(updaterFile('root/usr/share/luci/menu.d/luci-app-vantage-updater.json'));
+const updaterView = updaterFile('htdocs/luci-static/resources/view/vantage/updater.js');
+const updaterModule = updaterFile('root/usr/share/ucode/vantage/updater.uc');
+const updaterPlugin = updaterFile('root/usr/libexec/rpcd/luci.vantage.updater');
+const updaterWorker = updaterFile('root/usr/libexec/vantage/updater-worker');
+const updaterMakefile = updaterFile('Makefile');
+
+test('updater: one admin-only group, only upgrade accepts a confirmation ID, menu gated, and no other Vantage group grants it', () => {
+	assert.deepEqual(Object.keys(updaterAcl), [ UPDATER_GROUP ]);
+	const g = updaterAcl[UPDATER_GROUP];
+	assert.deepEqual(Object.keys(g).sort(), [ 'description', 'read', 'write' ]);
+	assert.deepEqual(g.read, { ubus: { [UPDATER_OBJECT]: [ 'status' ] } });
+	assert.deepEqual(g.write, { ubus: { [UPDATER_OBJECT]: [ 'check', 'upgrade' ] } });
+	assert.match(g.description, /administrators only/);
+	assert.deepEqual(Object.keys(updaterMenu), [ 'admin/system/vantage_updater' ]);
+	const entry = updaterMenu['admin/system/vantage_updater'];
+	assert.deepEqual(entry.action, { type: 'view', path: 'vantage/updater' });
+	assert.deepEqual(entry.depends, { acl: [ UPDATER_GROUP ] });
+	/* the view declares exactly the three granted calls, only upgrade echoes the ID */
+	const decls = [ ...updaterView.matchAll(/rpc\.declare\(\{([^}]*)\}\)/g) ].map(m => {
+		const obj = /object:\s*'([^']+)'/.exec(m[1]), meth = /method:\s*'([^']+)'/.exec(m[1]);
+		assert.ok(obj && meth);
+		const params = meth[1] === 'upgrade' ? "params: [ 'confirmation' ], " : '';
+		assert.equal(m[0], `rpc.declare({ object: 'luci.vantage.updater', method: '${meth[1]}', ${params}reject: true })`);
+		return obj[1] + ' ' + meth[1];
+	});
+	assert.deepEqual(decls.sort(), [ UPDATER_OBJECT + ' check', UPDATER_OBJECT + ' status', UPDATER_OBJECT + ' upgrade' ]);
+	for (const [ name, grp ] of Object.entries(acl).concat(Object.entries(apsAcl), Object.entries(trafficAcl), Object.entries(tailnetAcl))) {
+		assert.notEqual(name, UPDATER_GROUP);
+		for (const kind of [ 'read', 'write' ])
+			for (const k of pairs((grp[kind] || {}).ubus)) assert.ok(!k.startsWith(UPDATER_OBJECT + ' '), `${name}.${kind}: ${k}`);
+	}
+	assert.ok(!grantedCalls().has(UPDATER_OBJECT + ' status'));
+	assert.ok(!grantedCalls().has(UPDATER_OBJECT + ' check'));
+	assert.ok(!grantedCalls().has(UPDATER_OBJECT + ' upgrade'));
+});
+
+function checkUpdaterModule(src) {
+	const code = codeOf(src, 'the updater shared module');
+	assert.match(src, /^'use strict';$/m);
+	assert.deepEqual(linesWith(code, 'import'), [], 'imports nothing');
+	const banned = /\b(system|popen|exec|require|loadfile|loadstring|include|render|global|getenv|stdin|open|readfile|writefile|unlink|rename|mkdir|chmod|symlink|rmdir|cursor|connect|socket|eval)\b/.exec(code);
+	assert.equal(banned, null, banned && `"${banned[1]}" is banned in updater.uc`);
+	assert.ok(src.includes('const RE_PKG = /^luci-(theme|app|i18n)-vantage(-[a-z0-9]+)*$/;\n'), 'exact package allowlist');
+	assert.ok(src.includes('return type(v) == \'string\' && index(v, "\\x00") < 0;\n'), 'NUL byte guard');
+}
+
+function checkUpdaterExec(src, kind) {
+	assert.ok(src.startsWith('#!/usr/bin/ucode\n'), kind + ': shebang');
+	assert.match(src, /^'use strict';$/m);
+	const code = codeOf(src.replace(/^#![^\n]*\n/, ''), 'the updater ' + kind);
+	assert.deepEqual(linesWith(code, 'import'), [
+		kind === 'plugin'
+			? "import { access, chmod, lsdir, lstat, mkdir, open, readfile, rename, stdin, unlink, writefile } from 'fs';"
+			: "import { access, chmod, lsdir, lstat, mkdir, open, readfile, rename, unlink, writefile } from 'fs';",
+		"import * as updater from 'vantage.updater';"
+	], kind + ': pinned imports');
+	const banned = /\b(popen|require|loadfile|loadstring|include|render|global|getenv|cursor|connect|socket|eval|wget|curl|uclient-fetch)\b/.exec(code);
+	assert.equal(banned, null, banned && `"${banned[1]}" is banned in updater ${kind}`);
+	assert.doesNotMatch(code, /--allow-untrusted|--force-|--no-check-certificate|--check-certificate=false/, kind + ': never bypasses signature verification');
+	assert.ok(src.includes("const APK = '/usr/bin/apk';\n"), kind + ': fixed APK path');
+	assert.ok(src.includes("const OPKG = '/bin/opkg';\n"), kind + ': fixed OPKG path');
+	assert.ok(src.includes("const SH = '/bin/sh';\n"), kind + ': fixed SH path');
+	assert.ok(src.includes("const DIR = '/var/run/vantage-updater';\n"), kind + ': fixed DIR path');
+	const dirChecks = src.split("return st?.type == 'directory' && st.uid === 0 && !(st.mode & 0077);\n").length - 1;
+	assert.equal(dirChecks, kind === 'plugin' ? 2 : 1, kind + ': every dir check enforces root 0700');
+	assert.deepEqual(linesWith(code, 'stdin'), kind === 'plugin' ? [
+		"import { access, chmod, lsdir, lstat, mkdir, open, readfile, rename, stdin, unlink, writefile } from 'fs';",
+		'let text = stdin.read(513);'
+	] : [], 'only the plugin reads one bounded request');
+	if (kind === 'plugin') {
+		assert.ok(src.includes("const WORKER = '/usr/libexec/vantage/updater-worker';\n"), 'fixed worker path');
+		assert.ok(src.includes("const LAUNCH_SH = '\"$1\" \"$2\" </dev/null >/dev/null 2>&1 &';\n"), 'pinned detached launcher');
+		assert.ok(src.includes("print('{ \"status\": {}, \"check\": {}, \"upgrade\": { \"confirmation\": \"string\" } }\\n');\n"), 'only the confirmation ID is declared');
+		assert.ok(code.includes('if (id == null || id !== confirmation(prev, mgr, diff, now)) {'), 'confirm the current plan under lock');
+		assert.ok(code.includes('!updater.valid_confirmation(req.confirmation)'), 'validate the ID');
+		assert.ok(code.includes('st.plan !== updater.snapshot(diff)'), 'bind to installed versions');
+		assert.deepEqual(linesWith(code, 'system'), [
+			'let rc = system([ SH, \'-c\', LAUNCH_SH, \'sh\', WORKER, action ], 5000);'
+		], 'plugin runs only the detached worker');
+	} else {
+		assert.ok(src.includes("const RUN_LOG_SH = 'log=$1; shift; exec \"$@\" >> \"$log\" 2>&1';\n"), 'pinned log shell wrapper');
+		assert.ok(src.includes("const RUN_OUT_SH = 'out=$1; log=$2; shift 2; exec \"$@\" > \"$out\" 2>> \"$log\"';\n"), 'pinned out shell wrapper');
+		assert.ok(src.includes("if (action != 'check' && action != 'upgrade')\n"), 'fixed action values');
+		assert.ok(code.includes('prev.plan === updater.snapshot(diff)'), 'worker checks installed versions');
+		assert.ok(code.includes('prev.plan === updater.snapshot(updater.diff_packages(installed, query.available))'), 'worker rechecks cached index');
+		assert.ok(src.includes("const APK_WORLD = '/etc/apk/world';\n"), 'fixed APK_WORLD path');
+		assert.ok(src.includes("let targets = slice(filter(diff.targets, n => updater.valid_pkg(n) && installed[n] != null), 0, MAX_TARGETS);\n"), 'upgrade targets checked against allowlist and installed');
+		assert.ok(src.includes("let pinned = updater.apk_pinned_pkgs(readfile(APK_WORLD, MAX_WORLD_BYTES), targets);\n"), 'pinned targets derived only from validated targets');
+		assert.ok(src.includes("let upgraded = filter(targets, n => after[n] != null && updater.cmp_ver(after[n], installed[n]) > 0);\n"), 'verifies installed versions advanced after upgrade');
+		assert.ok(src.includes("const RE_INDEXCACHE = /^luci-indexcache(\\.[A-Za-z0-9._-]+)?$/;\n"), 'cache clear pattern');
+		assert.equal(src.split("if (lstat(p)?.type == 'file')\n").length - 1, 2, 'both cache clear loops skip symlinks');
+		assert.deepEqual(linesWith(code, 'system'), [
+			'return system(cmd, timeout_ms);',
+			'let rc = system(cmd, timeout_ms);'
+		], 'worker calls system only in run_logged and run_capture');
+	}
+}
+
+test('updater: shared module is pure, plugin and worker run only fixed apk/opkg commands on allowlisted Vantage packages, and postrm cleans RAM state only', () => {
+	checkUpdaterModule(updaterModule);
+	checkUpdaterExec(updaterPlugin, 'plugin');
+	checkUpdaterExec(updaterWorker, 'worker');
+	const rm = /^define Package\/luci-app-vantage-updater\/postrm\n([\s\S]*?)\nendef$/m.exec(updaterMakefile);
+	assert.ok(rm, 'postrm present');
+	assert.deepEqual(rm[1].split('\n').filter(l => !/^\s*#/.test(l) && l.trim()).map(l => l.trim()), [
+		'[ -n "$${IPKG_INSTROOT}" ] || {',
+		'if [ "$${1:-}" = upgrade ] || [ "$${PKG_UPGRADE:-}" = 1 ]; then',
+		'[ ! -f /var/run/vantage-updater/upgrading ] || exit 0',
+		'fi',
+		'rm -rf /var/run/vantage-updater',
+		TAILNET_POSTRM_KILL,
+		'}',
+		'exit 0'
+	]);
+});
+
+test('updater: the source rules catch each breach', () => {
+	const MOD_MUTANTS = {
+		'widened package allowlist': updaterModule.replace('const RE_PKG = /^luci-(theme|app|i18n)-vantage(-[a-z0-9]+)*$/;', 'const RE_PKG = /^[a-z0-9-]+$/;'),
+		'missing NUL guard': updaterModule.replace("return type(v) == 'string' && index(v, \"\\x00\") < 0;", "return type(v) == 'string';"),
+		'import added': updaterModule.replace("'use strict';", "'use strict';\nimport { readfile } from 'fs';"),
+		'exec in module': updaterModule + '\nsystem([ "/bin/true" ]);\n'
+	};
+	for (const [ name, src ] of Object.entries(MOD_MUTANTS)) {
+		assert.notEqual(src, updaterModule, name + ': applies');
+		assert.throws(() => checkUpdaterModule(src), assert.AssertionError, name);
+	}
+	const PLUG_MUTANTS = {
+		'rpc takes a package': updaterPlugin.replace('"confirmation": "string"', '"confirmation": "string", "pkg": "string"'),
+		'check takes a parameter': updaterPlugin.replace('"check": {}', '"check": { "pkg": "string" }'),
+		'no confirmation': updaterPlugin.replace('{ "confirmation": "string" }', '{}'),
+		'additional input': updaterPlugin + '\nstdin.read(1024);\n',
+		'stale confirmation': updaterPlugin.replace('id !== confirmation(prev, mgr, diff, now)', 'false'),
+		'invalid ID': updaterPlugin.replace('!updater.valid_confirmation(req.confirmation)', 'false'),
+		'unbound plan': updaterPlugin.replace('st.plan !== updater.snapshot(diff)', 'false'),
+		'extra system call': updaterPlugin.replace('let rc = system(', 'system([ "/bin/true" ]);\n\tlet rc = system('),
+		'non-root dir check': updaterPlugin.replace('st.uid === 0', 'st.uid >= 0'),
+		'popen in plugin': updaterPlugin.replace('readfile, rename', 'popen, readfile, rename')
+	};
+	for (const [ name, src ] of Object.entries(PLUG_MUTANTS)) {
+		assert.notEqual(src, updaterPlugin, name + ': applies');
+		assert.throws(() => checkUpdaterExec(src, 'plugin'), assert.AssertionError, name);
+	}
+	const WORK_MUTANTS = {
+		'allow-untrusted flag': updaterWorker.replace("[ APK, 'upgrade', '--' ]", "[ APK, 'upgrade', '--allow-untrusted', '--' ]"),
+		'force flag': updaterWorker.replace("[ APK, 'upgrade', '--' ]", "[ APK, 'upgrade', '--force-overwrite', '--' ]"),
+		'wget added': updaterWorker + "\n// test\nlet x = 'wget';\n".replace('// test\n', '') + 'wget();\n',
+		'changed versions': updaterWorker.replace('prev.plan === updater.snapshot(diff)', 'true'),
+		'changed index': updaterWorker.replace('prev.plan === updater.snapshot(updater.diff_packages(installed, query.available))', 'true'),
+		'worker input': updaterWorker + '\nstdin.read(32);\n',
+		'unchecked targets': updaterWorker.replace("let targets = slice(filter(diff.targets, n => updater.valid_pkg(n) && installed[n] != null), 0, MAX_TARGETS);", 'let targets = diff.targets;'),
+		'unverified post-upgrade': updaterWorker.replace("let upgraded = filter(targets, n => after[n] != null && updater.cmp_ver(after[n], installed[n]) > 0);", 'let upgraded = targets;'),
+		'shell wrapper changed': updaterWorker.replace("const RUN_LOG_SH = 'log=$1; shift; exec \"$@\" >> \"$log\" 2>&1';", "const RUN_LOG_SH = 'eval \"$*\"';"),
+		'symlink unlink allowed': updaterWorker.replace("if (lstat(p)?.type == 'file')", 'if (lstat(p))')
+	};
+	for (const [ name, src ] of Object.entries(WORK_MUTANTS)) {
+		assert.notEqual(src, updaterWorker, name + ': applies');
+		assert.throws(() => checkUpdaterExec(src, 'worker'), assert.AssertionError, name);
+	}
+});
+
 /* ------------------------------------- how the browser files reach rpcd */
 
 /* The checks above read the calls the JavaScript declares; these hold
@@ -3163,13 +3390,14 @@ test('tailscale: the service and module rules catch each breach', () => {
    - .prototype only as (Object|Array).prototype.<name>.call(, and no
      defineProperty, defineProperties, setPrototypeOf, getPrototypeOf,
      __proto__, __defineGetter__/__defineSetter__ or Reflect. */
-const BROWSER_PKGS = [ PKG, APS_PKG ];
+const BROWSER_PKGS = [ PKG, APS_PKG, UPDATER_PKG ];
 const browserFiles = pkgs => pkgs.flatMap(p => fs.existsSync(path.join(p, 'htdocs')) ? jsFiles(path.join(p, 'htdocs')).map(f => ({ file: path.relative(path.dirname(p), f), text: fs.readFileSync(f, 'utf8') })) : []);
 const RPC_EXCEPTIONS = { 'vantage/fmt.js': [ 'no DOM, no rpc. Every' ] };
 const FETCHES = {
 	'view/vantage/overview.js': [ "fetch(L.resource('vantage/app.css') + '?v=' + L.env.resource_version).then(", "fetch(L.resource('menu-vantage.js'), { method: 'HEAD', cache: 'no-store' }).then(" ],
 	'view/vantage/firewall.js': [ "fetch(L.resource('vantage/app.css') + '?v=' + L.env.resource_version).then(" ],
-	'view/vantage/aps.js': [ "fetch(L.resource('vantage/app.css') + '?v=' + L.env.resource_version).then(", "fetch(L.resource('vantage/aps.css') + '?v=' + L.env.resource_version).then(" ]
+	'view/vantage/aps.js': [ "fetch(L.resource('vantage/app.css') + '?v=' + L.env.resource_version).then(", "fetch(L.resource('vantage/aps.css') + '?v=' + L.env.resource_version).then(" ],
+	'view/vantage/updater.js': [ "fetch(L.resource('vantage/updater.css') + '?v=' + L.env.resource_version).then(" ]
 };
 const OTHER_WAYS = /\b(?:XMLHttpRequest|sendBeacon|WebSocket|EventSource|importScripts)\b|\bL\s*\.\s*(?:Request|request|get|post)\b/g;
 const BUILTIN_CHANGES = /\b(?:defineProperty|defineProperties|setPrototypeOf|getPrototypeOf|__proto__|__defineGetter__|__defineSetter__|Reflect)\b/g;
@@ -3229,18 +3457,19 @@ test('negative controls: ids from anywhere but the session\'s ACL, TILE_OBJ chan
 	const dash = () => sources.find(s => s.file.endsWith(DASH)).text;
 	const edit = (from, to) => mutate(DASH, t => { assert.ok(t.includes(from), from); return t.replace(from, to); });
 	const add = code => mutate(DASH, t => t + '\n' + code + '\n');
-	const MAP = 'asks = ids.map(function(id) { return self.askTile(id, now); })';
+	const MAP = 'asks = self.tileIds.map(function(id) { return self.askTile(id, now); })';
 	const IDS_UBUS = "!Array.isArray(acl) ? acl.ubus : null, out = [];";
 	/* 11: where the ids come from */
 	for (const [ what, mutant, why ] of [
-		[ 'ids from the saved layout\'s x entries', edit(MAP, "asks = ids.concat(Object.keys(self.layouts || {}).reduce(function(a, k) { return a.concat((self.layouts[k] || []).filter(function(e) { return layout.isExtra(e.id); }).map(function(e) { return e.id.slice(1); })); }, [])).map(function(id) { return self.askTile(id, now); })"), /not handed to askTile as they are/ ],
+		[ 'ids from the saved layout\'s x entries', edit(MAP, "asks = self.tileIds.concat(Object.keys(self.layouts || {}).reduce(function(a, k) { return a.concat((self.layouts[k] || []).filter(function(e) { return layout.isExtra(e.id); }).map(function(e) { return e.id.slice(1); })); }, [])).map(function(id) { return self.askTile(id, now); })"), /not handed to askTile as they are/ ],
 		[ 'tileIds reading the uci scope too', edit(IDS_UBUS, "!Array.isArray(acl) ? Object.assign({}, acl.uci, acl.ubus) : null, out = [];"), /0 tileIds in its pinned form/ ],
-		[ 'tileIds reading the access-group names', edit("\treturn out.sort().slice(0, layout.EXTRA_MAX);\n}\n", "\tObject.keys(acl['access-group'] || {}).forEach(function(g) { var m = /^vantage-tile-([a-z]{1,7})$/.exec(g); if (m) out.push(m[1]); });\n\treturn out.sort().slice(0, layout.EXTRA_MAX);\n}\n"), /0 tileIds in its pinned form/ ],
+		[ 'tileIds reading the access-group names', edit("\treturn out.sort();\n}\n", "\tObject.keys(acl['access-group'] || {}).forEach(function(g) { var m = /^vantage-tile-([a-z]{1,7})$/.exec(g); if (m) out.push(m[1]); });\n\treturn out.sort();\n}\n"), /0 tileIds in its pinned form/ ],
 		[ 'a second caller of askTile', add("function askOther(view) { return view.askTile('other', Date.now()); }"), /askTile in function askOther/ ],
-		[ 'ids from localStorage', edit(MAP, "asks = ids.concat(JSON.parse(window.localStorage.getItem('vantage.tiles') || '[]')).map(function(id) { return self.askTile(id, now); })"), /not handed to askTile as they are/ ],
-		[ 'a constant id', edit(MAP, "asks = ids.concat([ 'zzzzzzz' ]).map(function(id) { return self.askTile(id, now); })"), /not handed to askTile as they are/ ],
+		[ 'ids from localStorage', edit(MAP, "asks = self.tileIds.concat(JSON.parse(window.localStorage.getItem('vantage.tiles') || '[]')).map(function(id) { return self.askTile(id, now); })"), /not handed to askTile as they are/ ],
+		[ 'a constant id', edit(MAP, "asks = self.tileIds.concat([ 'zzzzzzz' ]).map(function(id) { return self.askTile(id, now); })"), /not handed to askTile as they are/ ],
 		[ 'id reassigned above the call', edit("\t\tvar asked = Date.now();\n\t\ts.call = tileCall(id).then(", "\t\tvar asked = Date.now();\n\t\tid = window.location.hash.slice(1) || id;\n\t\ts.call = tileCall(id).then("), /askTile does not hand its id/ ],
-		[ 'the ids replaced after the read', edit("\t\t\tself.tileIds = ids;\n", "\t\t\tids = [ 'dns', 'modem', 'sqm' ];\n\t\t\tself.tileIds = ids;\n"), /not handed to askTile as they are/ ],
+		[ 'the ids replaced after the read', edit("\t\t\tself.tileAll = self.tilesMay ? ids : null;\n", "\t\t\tids = [ 'dns', 'modem', 'sqm' ];\n\t\t\tself.tileAll = self.tilesMay ? ids : null;\n"), /not handed to askTile as they are/ ],
+		[ 'the pick asked as it is stored, not narrowing the ACL\'s ids', edit("\treturn (pick ? ids.filter(function(id) { return pick.indexOf(id) >= 0; }) : ids).slice(0, layout.EXTRA_MAX);\n", '\treturn (pick || ids).slice(0, layout.EXTRA_MAX);\n'), /0 tileIds in its pinned form/ ],
 		[ 'the read replaced elsewhere', add("function forge(view) { view.tilesMay = Promise.resolve([ 'dns' ]); }"), /tilesMay used/ ],
 		[ 'tileIds defined again below', add('function tileIds(acl) { return [ \'dns\' ]; }'), /2 definitions of tileIds/ ],
 		[ 'askTile defined again below', edit('\ttileHidden: function(id) {', '\taskTile: function(id, now) { return tileCall(\'dns\'); },\n\ttileHidden: function(id) {'), /askTile defined and called 3 times|tileCall/ ]

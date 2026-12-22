@@ -307,6 +307,43 @@ test('header: the contract hooks and script order are in place', () => {
 	}
 });
 
+/* Open from the home screen: every page links the same static manifest and
+   icon and carries the same constant meta, logged in or not; nothing of it
+   comes from the device or the request (the menu script puts the hostname
+   into the home screen's name on logged-in pages, as it does the title) */
+test('home screen: one constant manifest, icon and app meta on every page, nothing about the device', () => {
+	const HOME = [
+		[ 'meta', 'name', 'theme-color', 'content', '#0d0e10' ],
+		[ 'meta', 'name', 'mobile-web-app-capable', 'content', 'yes' ],
+		[ 'meta', 'name', 'apple-mobile-web-app-capable', 'content', 'yes' ],
+		[ 'meta', 'name', 'apple-mobile-web-app-status-bar-style', 'content', 'default' ],
+		[ 'meta', 'name', 'apple-mobile-web-app-title', 'content', 'OpenWrt' ],
+		[ 'link', 'rel', 'manifest', 'href', '/luci-static/vantage/manifest.json' ],
+		[ 'link', 'rel', 'apple-touch-icon', 'href', '/luci-static/vantage/apple-touch-icon.png' ]
+	];
+	const home = html => {
+		const tags = tokenize(html).tags;
+		return HOME.map(([ tag, key, name, attr ]) => {
+			const found = tags.filter(t => t.name === tag && !t.close && t.attrs.some(a => a[0] === key && a[1] === name));
+			return [ tag, key, name, attr, found.length === 1 ? found[0].attrs.find(a => a[0] === attr)?.[1] : found.length ];
+		});
+	};
+	const pages = {
+		'logged in': renderPage({ authed: true, path: EVIL_PATH, hostile: true }).html,
+		'logged in, blank': renderPage({ authed: true, path: ADMIN, blank: true }).html,
+		'not logged in': renderPage({ authed: false, path: EVIL_PATH, hostile: true }).html,
+		'login': renderLogin({ path: EVIL_PATH, hostile: true, fuser: HOSTILE }).html,
+		'login, no hostname': renderLogin({ path: ADMIN, noHostname: true }).html
+	};
+	for (const [ what, html ] of Object.entries(pages)) {
+		assert.deepEqual(home(html), HOME, what);
+		/* in the head, before anything a view adds */
+		assert.ok(html.indexOf('rel="manifest"') < html.indexOf('</head>'), what);
+	}
+	/* the login page still names its device once, in its heading */
+	assert.equal(renderLogin({ path: ADMIN }).html.split(SECRET.hostname).length - 1, 1);
+});
+
 test('login: fuser is never echoed, hostile inputs change no markup, the hostname and nothing else about the device', () => {
 	const good = renderLogin({ path: ADMIN, fuser: 'root' });
 	const evil = renderLogin({ path: EVIL_PATH, hostile: true, fuser: HOSTILE + 'FUSER-MARK' });
@@ -448,6 +485,12 @@ test('Appearance saved for every browser: only values the theme knows reach the 
 	assert.equal(view(renderPage({ path: ADMIN, authed: true, look: { path: 'full' } }).html, 'path'), 'full');
 	assert.equal(view(renderPage({ path: [ 'admin', 'x' ], authed: false, look: { path: 'compact' } }).html, 'path'), '', 'anonymous');
 	assert.ok(!/data-vt-look-path/.test(renderLogin({ path: ADMIN, look: { path: 'compact' } }).html), 'the login page has no use for it');
+	/* the provider tiles picked (#308), likewise */
+	const prov = (v, o) => view(renderPage(Object.assign({ path: ADMIN, authed: true, look: { providers: v } }, o)).html, 'providers');
+	for (const ok of [ 'dns', 'dns modem tailnet', '-' ]) assert.equal(prov(ok), ok);
+	assert.equal(prov('dns', { path: [ 'admin', 'x' ], authed: false }), '', 'anonymous');
+	assert.ok(!/data-vt-look-providers/.test(renderLogin({ path: ADMIN, look: { providers: 'dns' } }).html), 'the login page has no use for it');
+	for (const odd of [ HOSTILE, 'DNS', ' dns', 'dns ', 'a b c d', 'abcdefgh', 'dns"', [ 'dns' ], {}, 1, '' ]) assert.equal(prov(odd), '', `providers ${JSON.stringify(odd)}`);
 	for (const odd of [ HOSTILE, 'Compact', ' compact', 'compact ', 'cards', 'compact"', [ 'compact' ], {}, 1, '' ])
 		assert.equal(view(renderPage({ path: ADMIN, authed: true, look: { path: odd } }).html, 'path'), '', `path ${JSON.stringify(odd)}`);
 	for (const odd of [ HOSTILE, 'hero:0:4;mid=x', 'hero:0:4"', 'Hero:0:4', 'hero:9:9', 'hero:0:4 ', ' hero:0:4', 'hero', 'default x',
@@ -626,4 +669,55 @@ test('core 404 around the theme: a <!--<script> path cannot swallow the page', {
 	/* inside a script element, "<!--" followed by "<script" enters the
 	   double-escaped state: the element's own </script> no longer ends it */
 	assert.ok(!/<!--/.test(envText) && !/<script/i.test(envText), 'raw <!-- / <script in the L.env script');
+});
+
+test('page transitions: only authenticated shells opt in and the document is never a named snapshot', () => {
+	for (const authed of [ false, true ]) for (const blank of [ false, true ]) {
+		const { html } = renderPage({ authed, path: ADMIN, blank });
+		assert.equal(html.includes('@view-transition'), authed && !blank);
+		if (authed && !blank) {
+			assert.match(html, /:root \{ view-transition-name: none; \}/);
+			assert.ok(html.indexOf('id="indicators"') < html.indexOf('id="vt-search-btn"'));
+			assert.ok(html.indexOf('id="vt-host"') < html.indexOf('id="vt-search-btn"'));
+		}
+	}
+});
+
+test('page loader: one escaped status on authenticated views only, outside the content LuCI replaces', () => {
+	for (const authed of [ false, true ]) for (const blank of [ false, true ]) for (const missing of [ false, true ]) {
+		const { html } = renderPage({ authed, path: ADMIN, blank, missing });
+		assert.equal((html.match(/class="vt-view-loading"/g) || []).length, Number(authed && !blank && !missing));
+		if (authed && !blank && !missing)
+			assert.match(html, /<div id="view"><\/div>\s*<div class="vt-view-loading" role="status">.*Loading<\/div>/);
+	}
+	const { env } = environment({ authed: true, path: ADMIN });
+	env._ = text => text === 'Loading' ? '<i>wait</i>' : text;
+	const footer = () => engine.render(THEME + '/footer', env, { blank_page: false });
+	assert.match(footer(), /&#60;i&#62;wait&#60;\/i&#62;/);
+	assert.doesNotMatch(footer(), /<i>wait<\/i>/);
+	env.dispatched.action.type = 'template';
+	assert.doesNotMatch(footer(), /vt-view-loading/);
+});
+
+test('skeletons: only the dashboard and status views, with no device data or controls', () => {
+	for (const [ type, path, shape ] of [
+		[ 'view', 'vantage/overview', 'dashboard' ],
+		[ 'template', 'admin_status/index', 'status' ],
+		[ 'view', 'status/index', 'status' ],
+		[ 'view', 'network/dhcp', null ],
+		[ 'view', 'dashboard/index', null ],
+		[ 'template', 'unrelated/index', null ]
+	]) for (const authed of [ false, true ]) for (const blank of [ false, true ]) {
+		const { env } = environment({ authed, path: ADMIN });
+		env.dispatched.action = { type, path };
+		const html = engine.render(THEME + '/footer', env, { blank_page: blank });
+		const show = !!(shape && authed && !blank);
+		assert.equal(html.includes('vt-skeleton'), show, [ type, path, authed, blank ].join(' '));
+		if (!show) continue;
+		assert.ok(html.includes('class="vt-skeleton vt-skeleton-' + shape + '" aria-hidden="true"'));
+		assert.equal(html.split('role="status"').length, 2);
+		const section = html.slice(html.indexOf('class="vt-skeleton'), html.indexOf('</main>'));
+		assert.doesNotMatch(section, /<(?:a|button|input|img|script|svg)\b|\btabindex=/);
+		assertNoSecrets(section, 'loading');
+	}
 });

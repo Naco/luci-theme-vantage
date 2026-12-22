@@ -16,6 +16,9 @@ var WIRELESS_NAME = /^(wlan\d|phy[0-9a-z]*-|ath\d|wl\d|ra\d|rai\d|rax\d|mld\d)/;
 var MAX_BPS = 400e9;
 /* netifd protocols that tunnel IPv4 over an IPv6 uplink */
 var SOFTWIRE = /^(dslite|map|464xlat)$/;
+/* 2021-01-01 UTC: a crash stamped before it is a router whose clock was
+   not set yet (no real-time clock: 1970, or its build date) */
+var SET_CLOCK = 1609459200;
 
 function num(v) { v = +v; return isFinite(v) ? v : 0; }
 function finite(v) { return typeof v === 'number' && isFinite(v); }
@@ -273,6 +276,27 @@ function absorb(x, g) {
 	x.ifaces = g.members.map(function(i) { return i.interface; });
 	return x;
 }
+/* Weights belong to the L3 devices in one IPv4 default, never to the
+   physical ports we take counters from. Suppress the whole set if any
+   participant is missing or down. */
+function routeWeights(lines, kernel) {
+	if (lines.length < 2 || !kernel || lines[0].tunnel) return;
+	var routes = kernel.filter(function(r) { return r && r.family === 4; });
+	if (routes.length !== 1 || routes[0].dev !== null) return;
+	var hops = arr(routes[0].multipath), weights = Object.create(null);
+	if (hops.length < 2 || hops.length > lines.length) return;
+	for (var i = 0; i < hops.length; i++) {
+		var h = hops[i];
+		if (!h || typeof h.dev !== 'string' || !h.dev || weights[h.dev] ||
+		    !finite(h.weight) || h.weight < 1 || h.weight > 256 || h.weight % 1) return;
+		var matches = lines.filter(function(x) { return x.l3dev === h.dev; });
+		if (matches.length !== 1 || !matches[0].up || matches[0].carrier === false) return;
+		weights[h.dev] = h.weight;
+	}
+	if (!weights[lines[0].l3dev]) return;
+	lines.forEach(function(x) { if (weights[x.l3dev]) x.routeWeight = weights[x.l3dev]; });
+}
+
 /* the IPv6 prefixes delegated to an interface (netifd's ipv6-prefix), as
    text, each once; only what reads as one: hex groups and colons, a
    whole prefix length. A line has its own and its other interfaces'
@@ -348,6 +372,37 @@ return baseclass.extend({
 			var name = typeof z.type === 'string' && z.type ? z.type : typeof z.zone === 'string' ? z.zone : '';
 			return { name: fmt.safeText(name, 32), celsius: c };
 		}).filter(Boolean).sort(function(a, b) { return b.celsius - a.celsius; });
+	},
+
+	/* luci.vantage crash { pstore, now, crashes } with system info from
+	   the same moment -> { pstore, kept, last, sinceBoot }, or null
+	   without a reply. A record's at and the reply's now are the
+	   device's UTC clock, localtime its local one: their difference,
+	   to the quarter hour, is the time zone, and last.when the record's
+	   local time (UTC, utc: true, where that is not known). sinceBoot:
+	   whether the newest record came in the hour before this boot, so
+	   the crash restarted it; null where its time says nothing (a clock
+	   not set: 1970, or the build date before 2021) */
+	crash: function(reply, info) {
+		if (!reply || typeof reply !== 'object' || Array.isArray(reply)) return null;
+		var KINDS = { panic: 1, oops: 1, bug: 1, watchdog: 1 };
+		var str = function(v, re) { return typeof v === 'string' && re.test(v) ? v : ''; };
+		var list = arr(reply.crashes).filter(function(c) { return c && KINDS[c.kind] === 1; }).map(function(c) {
+			return { name: str(c.name, /^dmesg-[a-z0-9]{1,16}-[0-9]{1,3}$/), at: finite(c.at) && c.at >= 0 ? Math.floor(c.at) : null, kind: c.kind,
+				reason: str(c.reason, /^[A-Za-z0-9 _.,:()\/'!=-]{1,120}$/), fn: str(c.fn, /^[A-Za-z0-9_.]{1,64}$/), module: str(c.module, /^[A-Za-z0-9_]{1,64}$/) };
+		}).sort(function(a, b) { return (b.at == null ? -1 : b.at) - (a.at == null ? -1 : a.at); });
+		var last = list[0] || null, sinceBoot = null;
+		info = obj(info);
+		var off = finite(reply.now) && finite(info.localtime) ? Math.round((info.localtime - reply.now) / 900) * 900 : null;
+		/* time zones run from UTC-12 to UTC+14 */
+		if (off != null && (off < -12 * 3600 || off > 14 * 3600)) off = null;
+		if (last) {
+			last.when = last.at == null ? null : last.at + (off || 0);
+			last.utc = off == null;
+			var boot = off != null && finite(info.uptime) ? info.localtime - info.uptime : null;
+			if (boot != null && last.at != null && last.at >= SET_CLOCK) sinceBoot = last.when >= boot - 3600 && last.when <= boot + 60;
+		}
+		return { pstore: reply.pstore === true, kept: list.length, last: last, sinceBoot: sinceBoot };
 	},
 
 	/* ---------------------------------------------------------- memory */
@@ -547,13 +602,14 @@ return baseclass.extend({
 		var ports = arr(sw.ports).slice(0, 64).map(obj).filter(function(p) { return finite(p.num) && p.num >= 0 && p.num < 64; }).map(function(p) {
 			var s = byNum[p.num], role = typeof p.role === 'string' && /^[a-z0-9]{1,16}$/.test(p.role) ? p.role.toUpperCase() : null;
 			var link = known ? !!(s && s.link === true) : null;
+			var boardLabel = role && finite(p.index) ? role + ' ' + p.index : null;
 			if (link) up++;
 			return {
 				num: p.num,
 				alone: p.vlans === 1,
 				/* "LAN 2" where board.json numbers the ports by role, else
 				   swconfig's own number: four "LAN" would tell them apart */
-				label: role && finite(p.index) ? role + ' ' + p.index : _('Port %d').format(p.num),
+				label: boardLabel || _('Port %d').format(p.num), boardLabel: boardLabel,
 				link: link,
 				speed: link && finite(s.speed) && s.speed > 0 ? { mbps: s.speed, duplex: s.duplex === true ? 'full' : s.duplex === false ? 'half' : null } : null
 			};
@@ -970,6 +1026,7 @@ return baseclass.extend({
 			return m && !names.isMulticastMac(m) && m !== '00:00:00:00:00:00' ? m : null;
 		}
 		function bps(v) { return finite(v) && v >= 0 && v <= MAX_BPS ? v : null; }
+		function frames(v) { return finite(v) && v >= 0 && v <= 4294967295 && v % 1 === 0 ? v : null; }
 		function kbit(v) { return finite(v) && v > 0 && v <= MAX_BPS / 1000 ? v : null; }
 		function addr(v) {
 			if (typeof v !== 'string') return null;
@@ -1023,6 +1080,20 @@ return baseclass.extend({
 						band: AP_BANDS.indexOf(s.band) >= 0 ? s.band : wifi.bandKey(null, freq),
 						clients: 0
 					};
+					/* Only modes and bands on which an HT station can share a newer radio. */
+					if (typeof s.htmode === 'string' &&
+					    ((n.band === '2g' && /^(HE|EHT)(20|40)$/.test(s.htmode)) ||
+					     (n.band === '5g' && /^(HE|EHT)(20|40|80|80[+]80|160)$/.test(s.htmode))))
+						n.radioGen = wifi.htmode(s.htmode).gen;
+					/* Derive width from the radio mode, never the station rate.
+					   Keep disjoint blocks distinct and omit impossible modes. */
+					var mode = typeof s.htmode === 'string' && /^(HT(?:20|40[-+]?)|(?:VHT|HE|EHT)(?:20|40|80|80\+80|160)|EHT320)$/.test(s.htmode) ? s.htmode : null;
+					if (mode && ((n.band === '2g' && /^(HT|HE|EHT)(20|40[-+]?)$/.test(mode)) ||
+					             (n.band === '5g' && mode !== 'EHT320') ||
+					             (n.band === '6g' && /^(HE|EHT)/.test(mode))))
+						n.width = /80\+80$/.test(mode) ? '80+80' : wifi.htmode(mode).width;
+					if (finite(s.txpower) && s.txpower % 1 === 0 && s.txpower >= -128 && s.txpower <= 127)
+						n.txpower = s.txpower;
 					nodeOf[n.id] = n;
 					a.nodes.push(n);
 				});
@@ -1032,14 +1103,20 @@ return baseclass.extend({
 					if (!mac || !n || seen[mac] || total >= MAX_REMOTE_STATIONS) return;
 					seen[mac] = true;
 					total++;
-					a.sta.push({
+					var sta = {
 						mac: mac, node: n.id,
 						signal: finite(s.signal) && s.signal >= -120 && s.signal <= -1 ? s.signal : null,
 						rxRate: kbit(s.rxRate), txRate: kbit(s.txRate),
 						rx: bps(s.rx), tx: bps(s.tx),
 						connected: finite(s.connected) && s.connected >= 0 ? s.connected : null,
 						rxPhy: phyOf(s.rxPhy), txPhy: phyOf(s.txPhy)
-					});
+					};
+					if (s.txPackets != null || s.txRetries != null || s.txFailed != null) {
+						sta.txPackets = frames(s.txPackets);
+						sta.txRetries = frames(s.txRetries);
+						sta.txFailed = frames(s.txFailed);
+					}
+					a.sta.push(sta);
 				});
 				seen = Object.create(null);
 				arr(rep.wired).slice(0, MAX_AP_WIRED).forEach(function(w) {
@@ -1742,7 +1819,19 @@ return baseclass.extend({
 			var mac = macOf(hop, l3);
 			return mac ? linePort(mac, l3) : null;
 		}, kernel).slice(0, MAX_LINES))) : [];
-		uplinks.forEach(function(u) { u.minus = self.lineVlans(u, devs, raw.ifaces); u.chip = self.lineChip(u, raw.switches); });
+		routeWeights(uplinks, kernel);
+		uplinks.forEach(function(u) {
+			u.minus = self.lineVlans(u, devs, raw.ifaces);
+			u.chip = self.lineChip(u, raw.switches);
+			var sw = self.switchOf(raw.switches, raw.switchState, u.dev) ||
+				self.switchOf(raw.switches, raw.switchState, u.statsDev);
+			if (!sw) return;
+
+			/* The VLAN inherits the CPU-facing speed. Only one known member
+			   identifies an external port, and its label must come from the board. */
+			var port = sw.ports.length === 1 ? sw.ports[0] : null;
+			u.portLink = { dev: (port && port.boardLabel) || u.dev, speed: port ? port.speed : null };
+		});
 		/* hosts on a network without a bridge (#178: `lan` set on eth0
 		   itself): the neighbours the kernel had confirmed on its device
 		   (luci.vantage wired's `neighbours`), wired hosts on that device,
@@ -1809,9 +1898,44 @@ return baseclass.extend({
 			if (typeof d === 'string' && i.interface && !lans[d])
 				lans[d] = { name: String(i.interface), ipv4: arr(i['ipv4-address']).map(function(a) { return a && a.address ? a.address + '/' + a.mask : null; }).filter(Boolean) };
 		});
+		/* A bridge that does not filter by VLAN has its VLANs as 802.1q devices
+		   on it (br-lan.10), and its table gives no host a VLAN: every host
+		   was on the bridge's own network, and the addresses its hints gave
+		   it on the others were dropped as not that network's (#283). Of the
+		   networks of the bridge and of those devices, the one whose subnet
+		   holds the host's addresses, when exactly one does (kept per MAC:
+		   three places ask) */
+		var vlanLans = Object.create(null);
+		function vlanLan(h, mac) {
+			if (mac in vlanLans) return vlanLans[mac];
+			/* a device on the bridge: by the parent netifd names (a VLAN device of its own name), else by the name */
+			var family = Object.keys(lans).filter(function(k) {
+				var p = obj(devs[k]).parent, m = VLAN_DEV.exec(k);
+				return k === h.bridge || (typeof p === 'string' ? p === h.bridge : !!m && m[1] === h.bridge);
+			}), hit = null, many = false;
+			if (family.length > 1) arr(hintOf(mac).ipaddrs).forEach(function(ip) {
+				var best = -1, at = [];
+				if (!self.parseIPv4(ip)) return;
+				family.forEach(function(k) {
+					lans[k].ipv4.forEach(function(s) {
+						var p = s.split('/');
+						if (+p[1] < 8 || +p[1] < best || !self.ipv4InSubnet(ip, p[0], p[1])) return;
+						if (+p[1] > best) { best = +p[1]; at = []; }
+						if (at.indexOf(k) < 0) at.push(k);
+					});
+				});
+				if (at.length !== 1) return;
+				if (hit && hit !== at[0]) many = true;
+				hit = at[0];
+			});
+			return (vlanLans[mac] = hit && !many ? lans[hit] : null);
+		}
 		/* of a host on a network without a bridge: the network that made its device one */
-		function lanOf(h) { return h.bridge ? (h.vlan != null && lans[h.bridge + '.' + h.vlan]) || lans[h.bridge] || null : h.routed ? ownNets[h.port] || null : null; }
-		function wiredSubnets(mac) { var l = lanOf(fdb[mac]); return l && l.ipv4.length ? l.ipv4 : subnets; }
+		function lanOf(h, mac) {
+			if (!h.bridge) return h.routed ? ownNets[h.port] || null : null;
+			return (h.vlan != null && lans[h.bridge + '.' + h.vlan]) || (h.vlan == null && vlanLan(h, mac)) || lans[h.bridge] || null;
+		}
+		function wiredSubnets(mac) { var l = lanOf(fdb[mac], mac); return l && l.ipv4.length ? l.ipv4 : subnets; }
 		wiredMacs.forEach(function(mac) { everyone.push({ mac: mac, ips: self.hintAddrs(hintOf(mac), wiredSubnets(mac)) }); });
 		/* The entries the paired access points' reports add (below) are
 		   parties to the mDNS names too: every MAC they list that this
@@ -1946,7 +2070,7 @@ return baseclass.extend({
 			if (u !== n) carrier[u] = true;
 		});
 		var wired = wiredMacs.map(function(mac) {
-			var h = fdb[mac], d = devs[h.port], hint = hintOf(mac), ips = self.hintAddrs(hint, wiredSubnets(mac));
+			var h = fdb[mac], d = devs[h.port], hint = hintOf(mac), ips = self.hintAddrs(hint, wiredSubnets(mac)), lan = lanOf(h, mac);
 			/* behind a switch VLAN the port's own link is the CPU's: the
 			   host's is a switch port's, known when only one has a link */
 			var sw = self.switchOf(raw.switches, raw.switchState, h.port);
@@ -1974,7 +2098,7 @@ return baseclass.extend({
 				   VLAN on eth0, #178): the port's traffic is not its own, though
 				   it is alone there */
 				mixed: !!h.routed && !!carrier[h.port],
-				network: lanOf(h) ? lanOf(h).name : null,
+				network: lan ? lan.name : null,
 				vlan: h.vlan,
 				seen: h.seen,
 				peers: perPort[h.port],
@@ -2137,6 +2261,8 @@ return baseclass.extend({
 			var c = who(mac, localHost[mac] ? localHost[mac].ips : null);
 			c.wps = null;
 			c.ap = { id: a.id, name: a.name, addr: a.addr, node: n.id, bssid: n.bssid, freq: n.freq, channel: n.channel, rate: traffic(s) };
+			if (n.width) c.ap.width = n.width;
+			if (n.txpower != null) c.ap.txpower = n.txpower;
 			if (rivals[mac]) c.ap.also = rivals[mac];
 			remote[mac].c = c;
 			c.ifname = null; c.ssid = n.ssid; c.ssidId = null; c.radio = null;
@@ -2155,10 +2281,15 @@ return baseclass.extend({
 				if (rp && s.rxRate) c.rx = wifi.phy(rp);
 				if (tp && s.txRate) c.tx = wifi.phy(tp);
 			}
-			c.rxBytes = null; c.txBytes = null; c.rxPackets = 0; c.txPackets = 0; c.txRetries = 0; c.txFailed = 0;
+			c.rxBytes = null; c.txBytes = null; c.rxPackets = 0;
+			c.txPackets = s.txPackets == null ? null : s.txPackets;
+			c.txRetries = s.txRetries == null ? null : s.txRetries;
+			c.txFailed = s.txFailed == null ? null : s.txFailed;
 			c.connected = s.connected; c.inactive = null; c.authorized = true; c.mfp = false; c.wmm = false; c.caps = {};
 			c.level = wifi.signal(c.signal);
-			c.legacyOnRadio = false;
+			/* Paired APs only report the last frames in each direction. */
+			c.legacyOnRadio = !!(n.radioGen && c.rx && c.tx && c.rx.std === 'HT' && c.tx.std === 'HT');
+			if (c.legacyOnRadio) c.ap.radioGen = n.radioGen;
 			clients.push(c);
 		});
 		/* wired hosts: the first access point to list one has it; another

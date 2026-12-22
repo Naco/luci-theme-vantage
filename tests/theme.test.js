@@ -143,7 +143,7 @@ test('Text size: a line under the options says what a pick comes to where the wi
 /* Appearance as the theme builds it, on a page just big enough for it: a box
    that is hidden gives up the focus as a browser's does, and the window's
    resize listeners are the theme's own */
-function appearancePage() {
+function appearancePage(rpc = { declare: () => () => Promise.resolve({}) }) {
 	require('./luci-stub');      /* String.prototype.format */
 	const doc = { activeElement: null, getElementById: () => null, querySelector: () => null, addEventListener() {}, createTextNode: t => ({ nodeType: 3, data: String(t) }) };
 	const store = {}, heard = {};
@@ -169,7 +169,13 @@ function appearancePage() {
 		set hidden(on) { this.shut = !!on; if (on && this.contains(doc.activeElement)) doc.activeElement = doc.body; }
 		appendChild(c) { c.parentNode = this; this.children.push(c); return c; }
 		addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); }
-		fire(t) { (this.listeners[t] || []).forEach(f => f({ type: t, target: this, preventDefault() {}, stopPropagation() {} })); }
+		fire(t, props) { (this.listeners[t] || []).forEach(f => f({ type: t, target: this, preventDefault() {}, stopPropagation() {}, ...props })); }
+		click() {
+			const changed = this.getAttribute('type') === 'radio' && !this.checked;
+			if (changed) doc.body.all().filter(n => n.name === this.name).forEach(n => { n.checked = n === this; });
+			this.fire('click');
+			if (changed) this.fire('change');
+		}
 		contains(n) { for (; n; n = n.parentNode) if (n === this) return true; return false; }
 		all() { return this.children.filter(c => c.nodeType === 1).reduce((a, c) => a.concat(c, c.all()), []); }
 		querySelectorAll(sel) { return this.all().filter(e => matches(e, sel)); }
@@ -196,7 +202,7 @@ function appearancePage() {
 	};
 	const localStorage = { getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: k => { delete store[k]; } };
 	const proto = new Function('baseclass', 'ui', 'rpc', 'host', 'E', 'L', '_', 'document', 'window', 'localStorage', src)(
-		{ extend: x => x }, {}, { declare: () => () => Promise.resolve({}) }, {}, E, {}, t => t, doc, window, localStorage);
+		{ extend: x => x }, {}, rpc, {}, E, {}, t => t, doc, window, localStorage);
 	const root = E('html', { 'data-vt-look-save': 'no', 'data-vt-text': '100' });
 	const shell = Object.assign(Object.create(proto), { root });
 	const gear = doc.body.appendChild(E('button', { 'id': 'vt-look' }));
@@ -1012,11 +1018,17 @@ test('Customize: the theme, the template and the dashboard keep the same chart s
 	assert.match(app, /lookAttr\('data-vt-look-path'\)/, 'and read there');
 	/* the theme writes a form it knows and nothing else under that name */
 	const pick = name => { const at = src.indexOf('function ' + name + '('); return src.slice(at, src.indexOf('\n}\n', at) + 2); };
-	const viewValue = new Function([ /^const VIEW_CHARTS = .*$/m, /^const VIEW_PATHS = .*$/m, /^const VIEW_LAYOUT = .*$/m ].map(re => re.exec(src)[0]).join('\n') +
+	const viewValue = new Function([ /^const VIEW_CHARTS = .*$/m, /^const VIEW_PATHS = .*$/m, /^const VIEW_PROVIDERS = .*$/m, /^const VIEW_LAYOUT = .*$/m ].map(re => re.exec(src)[0]).join('\n') +
 		'\n' + pick('viewValue') + '\nreturn viewValue;')();
 	for (const v of paths) assert.ok(viewValue('path', v), v);
 	for (const v of [ 'Compact', ' compact', 'cards', 'overlay', '', null, [ 'compact' ] ]) assert.ok(!viewValue('path', v), JSON.stringify(v));
 	assert.ok(!viewValue('chart', 'compact') && viewValue('chart', 'log'), 'each option its own values');
+	/* the provider tiles picked (#308): one form in the theme, the template and the dashboard */
+	const ids = /const VIEW_PROVIDERS = (\/.*\/);/.exec(src)[1];
+	assert.ok(header.includes(`match(v, ${ids})`) && app.includes(`var PROVIDERS_FORM = ${ids};`), 'the same form in all three');
+	assert.ok(header.includes('data-vt-look-providers="{{ look_providers }}"'));
+	for (const v of [ 'dns', 'dns modem', 'dns modem tailnet', '-' ]) assert.ok(viewValue('providers', v), v);
+	for (const v of [ '', 'dns ', ' dns', 'dns  modem', 'a b c d', 'DNS', 'abcdefgh', '- dns', 'dns;x', null, [ 'dns' ] ]) assert.ok(!viewValue('providers', v), JSON.stringify(v));
 	const form = /const VIEW_LAYOUT = (\/.*\/);/.exec(src)[1];
 	assert.ok(header.includes(`const form = ${form};`) && header.includes('match(v, form)'), 'the template reads what the theme writes');
 	const re = new Function('return ' + form)();
@@ -1166,6 +1178,7 @@ function updateBrowser(store) {
 			visibilityState: b.visible ? 'visible' : 'hidden',
 			body: { classList: { contains: c => c === (b.auth ? 'vt-auth' : 'vt-login-page') } },
 			getElementById: id => (id === 'vt-look' ? gear : null),
+			createElementNS: (ns, tag) => E(tag),
 			createTextNode: text,
 			addEventListener: (t, f) => { (heard[t] = heard[t] || []).push(f); }
 		};
@@ -1226,7 +1239,7 @@ test('daily update check: off unless picked, and silent: nothing asked, nothing 
 	p.check.fire('click');
 	await b.settle();
 	assert.equal(b.asked.length, 1, 'asked on the click');
-	assert.equal(p.line.textContent, 'Version ' + NEWER + ' is available. What\'s new');
+	assert.equal(p.line.textContent, 'Version ' + NEWER + ' is available. What\'s new Copy upgrade command');
 	assert.deepEqual(b.store, {}, 'off: the answer is not kept');
 	assert.ok(!p.dot(), 'off: no dot');
 });
@@ -1460,7 +1473,7 @@ test('daily update check: the dot on the gear, its label, and the manual check\'
 	assert.equal(b.asked.length, 1);
 	assert.ok(p.dot());
 	assert.equal(p.line.hidden, false);
-	assert.equal(p.line.textContent, 'Version ' + NEWER + ' is available. What\'s new', 'the manual check\'s own line');
+	assert.equal(p.line.textContent, 'Version ' + NEWER + ' is available. What\'s new Copy upgrade command', 'the manual check\'s own line');
 	const link = p.line.children.find(c => c.tagName === 'A');
 	assert.deepEqual(link.attrs, { href: 'https://github.com/anothaDev/luci-theme-vantage/releases/latest', target: '_blank', rel: 'noopener noreferrer' }, 'the constant link');
 	assert.equal(p.line.getAttribute('role'), 'status');
@@ -1488,7 +1501,7 @@ test('daily update check: the dot on the gear, its label, and the manual check\'
 	assert.equal(m.asked.length, 1);
 	assert.deepEqual(m.last(), { at: 1700000000000 + 3600 * 1000, latest: NEWER });
 	assert.ok(mp.dot(), 'the dot comes with the answer');
-	assert.equal(mp.line.textContent, 'Version ' + NEWER + ' is available. What\'s new');
+	assert.equal(mp.line.textContent, 'Version ' + NEWER + ' is available. What\'s new Copy upgrade command');
 	m.now += m.DAY - 1;
 	await m.page();
 	assert.equal(m.asked.length, 1, 'the daily check waits a day from it');
@@ -1539,8 +1552,160 @@ test('daily update check: switched off, the notice and what was kept go; switche
 	await manual.settle();
 	mp.pick('on');
 	mp.pick('off');
-	assert.equal(mp.line.textContent, 'Version ' + NEWER + ' is available. What\'s new');
+	assert.equal(mp.line.textContent, 'Version ' + NEWER + ' is available. What\'s new Copy upgrade command');
 	assert.equal(mp.line.hidden, false);
+});
+
+test('update notice: Software/Open updater link and copyable upgrade command', async () => {
+	require('./luci-stub');      /* String.prototype.format */
+	const mkTree = entries => ({
+		children: entries.reduce((acc, [ cat, page ]) => {
+			if (!acc[cat]) acc[cat] = { name: cat, children: {} };
+			if (cat === 'dashboard') acc[cat].action = { path: 'vantage/overview' };
+			if (page) acc[cat].children[page] = { name: page };
+			return acc;
+		}, {})
+	});
+	const uiMenu = {
+		getChildren: node => Object.values((node && node.children) || {})
+	};
+	const mkShell = ({ tree, board, secure, clipOk, execOk } = {}) => {
+		const timers = [], copied = [], appended = [];
+		let focused = null;
+		const text = s => ({ nodeType: 3, data: String(s), get textContent() { return this.data; } });
+		const E = (tag, attrs, kids) => {
+			const el = {
+				tagName: String(tag).toUpperCase(), attrs: {}, children: [], listeners: {},
+				parentNode: null, isConnected: true, hidden: false,
+				setAttribute(k, v) { this.attrs[k] = String(v); },
+				getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; },
+				appendChild(c) { if (c && typeof c === 'object') { c.parentNode = this; this.children.push(c); } return c; },
+				removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) { this.children.splice(i, 1); c.parentNode = null; } },
+				addEventListener(t, f) { (this.listeners[t] = this.listeners[t] || []).push(f); },
+				fire(t) { (this.listeners[t] || []).forEach(f => f({ target: this })); },
+				focus() { focused = this; },
+				select() {},
+				get textContent() { return this.children.map(c => c.textContent).join(''); },
+				set textContent(v) { this.children = v === '' ? [] : [ text(v) ]; },
+				all() { const out = [ this ]; for (const c of this.children) if (c.all) out.push(...c.all()); return out; }
+			};
+			for (const [ k, v ] of Object.entries(attrs || {})) el.setAttribute(k, v);
+			for (const c of [].concat(kids == null ? [] : kids)) if (c !== '') el.appendChild(typeof c === 'object' ? c : text(c));
+			return el;
+		};
+		const body = E('body');
+		body.appendChild = c => { c.parentNode = body; appended.push(c); body.children.push(c); return c; };
+		const document = {
+			visibilityState: 'visible',
+			body,
+			getElementById: () => null,
+			createTextNode: text,
+			addEventListener: () => {},
+			execCommand: cmd => {
+				if (cmd !== 'copy') return false;
+				const ta = body.children.find(c => c.tagName === 'TEXTAREA');
+				if (ta && execOk !== false) { copied.push(ta.textContent); return true; }
+				return false;
+			}
+		};
+		const window = { isSecureContext: !!secure };
+		const navigator = secure ? {
+			clipboard: {
+				writeText: t => {
+					if (clipOk === false) return Promise.reject(new Error('denied'));
+					copied.push(t);
+					return Promise.resolve();
+				}
+			}
+		} : {};
+		const L = { url: (...parts) => '/cgi-bin/luci/' + parts.join('/') };
+		const proto = new Function('baseclass', 'ui', 'rpc', 'host', 'E', 'L', '_', 'document', 'window', 'localStorage', 'fetch', 'Date', 'setTimeout', 'clearTimeout', 'navigator', src)(
+			{ extend: x => x }, { menu: uiMenu }, { declare: () => () => Promise.resolve({}) }, {}, E, L, t => t, document, window,
+			{ getItem: () => null, setItem: () => {}, removeItem: () => {} }, () => Promise.reject(new Error('no fetch')), Date,
+			(f, ms) => { timers.push({ f, ms }); return timers.length; }, () => {}, navigator);
+		const shell = Object.assign(Object.create(proto), { admin: tree || null, board: board || null });
+		return { shell, E, timers, copied, appended, body, focused: () => focused };
+	};
+
+	/* 25.12 with dashboard + package-manager: Software link + apk command */
+	const expectedApk = 'apk update && (for p in luci-theme-vantage luci-app-vantage; do apk info -e "$p" >/dev/null || exit 1; if grep -q "^$p><" /etc/apk/world; then apk add --upgrade -- "$p"; else apk upgrade -- "$p"; fi || exit 1; done)';
+	let env = mkShell({ tree: mkTree([ [ 'dashboard' ], [ 'system', 'package-manager' ] ]), secure: true });
+	let out = env.E('span');
+	env.shell.tellNewer(out, NEWER);
+	assert.equal(env.shell.upgradeCommand(), expectedApk);
+	let links = out.all().filter(e => e.tagName === 'A');
+	assert.deepEqual(links.map(a => [ a.textContent, a.attrs.href ]), [
+		[ 'What\'s new', 'https://github.com/anothaDev/luci-theme-vantage/releases/latest' ],
+		[ 'Software', '/cgi-bin/luci/admin/system/package-manager' ]
+	]);
+	let copyBtn = out.all().find(e => e.tagName === 'BUTTON');
+	assert.equal(copyBtn.textContent, 'Copy upgrade command');
+	assert.equal(copyBtn.attrs.title, expectedApk);
+	copyBtn.fire('click');
+	await new Promise(r => setImmediate(r));
+	assert.deepEqual(env.copied, [ expectedApk ]);
+	/* Exercise the exact clipboard text without touching a package database. */
+	const tryCommand = fail => {
+		const script = [
+			'apk() { echo "apk $*"; [ "$1" != "$fail" ]; }',
+			'grep() { [ "$3" = /etc/apk/world ] || exit 2; printf "%s\\n" luci-theme-vantage\\>\\<Q1abc= luci-app-vantage=1.3.8-r1 other\\>\\<Q1abc= | command grep "$1" "$2"; }',
+			env.copied[0]
+		].join('\n');
+		return require('node:child_process').spawnSync('/bin/sh', [ '-c', script ], { encoding: 'utf8', env: { PATH: '/bin:/usr/bin', fail } });
+	};
+	const success = tryCommand('');
+	assert.equal(success.status, 0, success.stderr);
+	assert.equal(success.stdout, 'apk update\napk add --upgrade -- luci-theme-vantage\napk upgrade -- luci-app-vantage\n');
+	for (const fail of [ 'update', 'info', 'add', 'upgrade' ]) {
+		const result = tryCommand(fail);
+		assert.notEqual(result.status, 0, 'propagate failed ' + fail);
+		if (fail !== 'upgrade') assert.doesNotMatch(result.stdout, /apk upgrade/);
+	}
+	assert.equal(copyBtn.textContent, 'Copied');
+	assert.equal(env.timers[0].ms, 2000);
+	env.timers[0].f();
+	assert.equal(copyBtn.textContent, 'Copy upgrade command');
+
+	/* with luci-app-vantage-updater + aps: Open updater takes precedence over Software */
+	env = mkShell({ tree: mkTree([ [ 'dashboard' ], [ 'network', 'vantage_aps' ], [ 'system', 'package-manager' ], [ 'system', 'vantage_updater' ] ]) });
+	out = env.E('span');
+	env.shell.tellNewer(out, NEWER);
+	assert.equal(env.shell.upgradeCommand(), expectedApk.replace('luci-app-vantage;', 'luci-app-vantage luci-app-vantage-aps luci-app-vantage-updater;'));
+	links = out.all().filter(e => e.tagName === 'A');
+	assert.deepEqual(links.map(a => [ a.textContent, a.attrs.href ]), [
+		[ 'What\'s new', 'https://github.com/anothaDev/luci-theme-vantage/releases/latest' ],
+		[ 'Open updater', '/cgi-bin/luci/admin/system/vantage_updater' ]
+	]);
+
+	/* 24.10 via admin/system/opkg menu node + plain HTTP fallback copy */
+	env = mkShell({ tree: mkTree([ [ 'dashboard' ], [ 'system', 'opkg' ] ]), secure: false });
+	out = env.E('span');
+	env.shell.tellNewer(out, NEWER);
+	assert.equal(env.shell.upgradeCommand(), 'opkg update && opkg upgrade luci-theme-vantage luci-app-vantage');
+	links = out.all().filter(e => e.tagName === 'A');
+	assert.deepEqual(links.map(a => [ a.textContent, a.attrs.href ]), [
+		[ 'What\'s new', 'https://github.com/anothaDev/luci-theme-vantage/releases/latest' ],
+		[ 'Software', '/cgi-bin/luci/admin/system/opkg' ]
+	]);
+	copyBtn = out.all().find(e => e.tagName === 'BUTTON');
+	copyBtn.fire('click');
+	assert.deepEqual(env.copied, [ 'opkg update && opkg upgrade luci-theme-vantage luci-app-vantage' ]);
+	assert.equal(env.appended.length, 1, 'fallback created a hidden probe textarea');
+	assert.equal(env.appended[0].attrs.class, 'vt-copy-probe');
+	assert.equal(env.body.children.length, 0, 'probe textarea removed after copy');
+	assert.equal(env.focused(), copyBtn, 'focus restored to the Copy button');
+	assert.equal(copyBtn.textContent, 'Copied');
+
+	/* fallback when copy fails */
+	env = mkShell({ tree: mkTree([ [ 'dashboard' ] ]), board: { release: { version: '24.10.8' } }, secure: false, execOk: false });
+	out = env.E('span');
+	env.shell.tellNewer(out, NEWER);
+	assert.equal(env.shell.upgradeCommand(), 'opkg update && opkg upgrade luci-theme-vantage luci-app-vantage', '24.10 inferred from system board when software page is absent');
+	links = out.all().filter(e => e.tagName === 'A');
+	assert.equal(links.length, 1, 'no Software link when menu grants none');
+	copyBtn = out.all().find(e => e.tagName === 'BUTTON');
+	copyBtn.fire('click');
+	assert.equal(copyBtn.textContent, 'Not copied');
 });
 
 test('daily update check: this browser\'s alone: never saved for every browser, unknown to the templates and the login page', async () => {
@@ -1933,4 +2098,335 @@ test('technical(): a cell of addresses, counters, rates or durations, units and 
 	/* a unit's letters inside a word are no unit, and words are no numbers */
 	for (const no of [ 'eth0', 'phy0-ap0', 'Harbor 5', '5 dBmx', 'ms', '', 'abc', 'Channel 36', 'WPA3', '5 seconds', 'x'.repeat(121) + '1' ])
 		assert.equal(technical(no), false, no);
+});
+
+test('form tabs: move just the highlight after LuCI selects the target, including an interrupted glide', () => {
+	const start = src.indexOf('function setupTabGlide()');
+	const end = src.indexOf('return baseclass.extend({', start);
+	assert.ok(start > 0 && end > start);
+	const init = new Function('document', 'window', 'getComputedStyle', src.slice(start, end) + '\nsetupTabGlide();');
+	const frames = [], motions = [], classes = new Set();
+	let handle, active, fail = false;
+	const document = {
+		documentElement: { animate() {}, getAttribute: () => 'normal' },
+		addEventListener(type, fn, capture) { assert.equal(type, 'click'); assert.equal(capture, true); handle = fn; }
+	};
+	const query = { matches: false };
+	const window = {
+		getComputedStyle: () => ({ borderLeftWidth: '3px', borderRightWidth: '3px', borderTopWidth: '3px', borderBottomWidth: '3px' }),
+		matchMedia: media => {
+			assert.match(media, /prefers-reduced-motion: reduce/);
+			assert.match(media, /forced-colors: active/);
+			return query;
+		},
+		requestAnimationFrame: fn => frames.push(fn)
+	};
+	const menu = {
+		hasAttribute: () => false,
+		getBoundingClientRect: () => ({ left: 80, top: 100 }),
+		querySelector: () => active,
+		classList: { add: c => classes.add(c), remove: c => classes.delete(c) },
+		animate(steps, options) {
+			if (fail) throw new Error('unsupported pseudo-element');
+			const motion = { steps, options, cancel() { this.cancelled = true; } };
+			motions.push(motion);
+			return motion;
+		}
+	};
+	const tab = (x, y, w) => ({
+		isConnected: true, clientLeft: 3, clientTop: 3, clientWidth: w, clientHeight: 30,
+		closest() { return this; },
+		parentNode: { parentNode: menu, classList: {} },
+		getBoundingClientRect: () => ({ left: 80 + x, top: 100 + y, width: w + 6, height: 36 })
+	});
+	const a = tab(0, 0, 130), b = tab(136, 0, 70), c = tab(0, 36, 110);
+	for (const link of [ a, b, c ])
+		link.parentNode.classList.contains = name => name === 'cbi-tab' && link === active;
+	const midway = { left: '50px', top: '3px', width: '97px', height: '30px' };
+	const click = target => handle({ target, button: 0 });
+	init(document, window);
+	assert.equal(handle, undefined, 'unsupported browsers keep the static selection');
+	window.KeyframeEffect = class {};
+	init(document, window);
+	assert.equal(handle, undefined, 'an engine ignoring pseudoElement must not animate the menu');
+	window.KeyframeEffect = class {
+		constructor(target, frames, options) { this.pseudoElement = options.pseudoElement; }
+	};
+	init(document, window, (node, pseudo) => {
+		assert.equal(node, menu);
+		assert.equal(pseudo, '::before');
+		return midway;
+	});
+	active = a;
+	query.matches = true;
+	click(b);
+	query.matches = false;
+	click(a);
+	assert.equal(frames.length, 0, 'reduced motion and redundant clicks');
+	click(b);
+	frames.shift()();
+	assert.equal(motions.length, 0, 'LuCI did not switch');
+	click(b);
+	active = b;
+	frames.shift()();
+	assert.equal(motions[0].options.id, 'vt-navigation');
+	assert.equal(motions[0].options.pseudoElement, '::before');
+	assert.deepEqual(motions[0].steps, [
+		{ left: '3px', top: '3px', width: '130px', height: '30px' },
+		{ left: '139px', top: '3px', width: '70px', height: '30px' }
+	]);
+	click(c);
+	active = c;
+	frames.shift()();
+	assert.ok(motions[0].cancelled);
+	motions[0].oncancel();
+	assert.ok(classes.has('vt-tab-moving'), 'late cancellation leaves the new motion alone');
+	assert.deepEqual(motions[1].steps, [ midway, { left: '3px', top: '39px', width: '110px', height: '30px' } ]);
+	motions[1].onfinish();
+	assert.equal(classes.size, 0);
+	fail = true;
+	click(a);
+	active = a;
+	frames.shift()();
+	assert.equal(classes.size, 0, 'an unavailable animation never hides the selected tab');
+});
+
+test('tab strips: page siblings, fractional zoom, radio changes and replaced buttons', () => {
+	const start = src.indexOf('function setupTabGlide()');
+	const end = src.indexOf('return baseclass.extend({', start);
+	const init = new Function('document', 'window', src.slice(start, end) + '\nreturn setupTabGlide();');
+	const frames = [], motions = [], classes = new Set();
+	let click, active, power = 'normal';
+	const document = {
+		documentElement: { animate() {}, getAttribute: k => k === 'data-vt-power' ? power : null },
+		addEventListener(type, fn) { if (type === 'click') click = fn; }
+	};
+	const query = { matches: false };
+	const window = {
+		KeyframeEffect: class { constructor(t, f, opts) { this.pseudoElement = opts.pseudoElement; } },
+		matchMedia: () => query,
+		requestAnimationFrame: fn => frames.push(fn),
+		getComputedStyle: () => ({ borderLeftWidth: '2.4px', borderRightWidth: '2.4px', borderTopWidth: '2.4px', borderBottomWidth: '2.4px' })
+	};
+	const menu = {
+		currentCSSZoom: 1.25, getBoundingClientRect: () => ({ left: 20, top: 50 }),
+		querySelector: () => active, hasAttribute: name => name === 'data-vt-segments' && active.tagName === 'BUTTON',
+		classList: { add: c => classes.add(c), remove: c => classes.delete(c) },
+		animate(steps) { const motion = { steps }; motions.push(motion); return motion; }
+	};
+	const item = (name, x) => ({
+		isConnected: true, href: 'https://router.example/' + name, parentNode: menu,
+		getBoundingClientRect: () => ({ left: 20 + x, top: 50, width: 125, height: 45 })
+	});
+	const a = item('one', 0), b = item('two', 125);
+	menu.children = [ a, b ];
+	const glide = init(document, window);
+	active = b;
+	for (const url of [ '', b.href, a.href + '/other', 'https://other.example/one' ]) {
+		document.referrer = url;
+		glide.pages(menu);
+	}
+	assert.equal(motions.length, 0, 'only a different sibling can start a page transition');
+	document.referrer = a.href + '?query#fragment';
+	power = 'low';
+	glide.pages(menu);
+	glide.radio({ parentNode: a });
+	glide.radio({ parentNode: b });
+	glide.radio({ parentNode: a });
+	click({ target: { closest() { assert.fail('low power does not measure a click'); } } });
+	assert.equal(motions.length, 0);
+	power = 'normal';
+	query.matches = true;
+	glide.pages(menu);
+	query.matches = false;
+	assert.equal(motions.length, 0);
+	glide.pages(menu);
+	assert.deepEqual(motions[0].steps, [
+		{ left: '2.4px', top: '2.4px', width: '95.2px', height: '31.2px' },
+		{ left: '102.4px', top: '2.4px', width: '95.2px', height: '31.2px' }
+	]);
+	motions[0].onfinish();
+	glide.radio({ parentNode: a });
+	glide.radio({ parentNode: a });
+	assert.equal(motions.length, 1, 'opening or syncing Appearance leaves the selection still');
+	glide.radio({ parentNode: b });
+	assert.deepEqual(motions[1].steps, motions[0].steps);
+	motions[1].onfinish();
+
+	active = a;
+	for (const button of menu.children) button.tagName = 'BUTTON';
+	b.closest = () => b;
+	click({ target: b, ctrlKey: true });
+	assert.equal(frames.length, 0);
+	click({ target: b });
+	b.isConnected = false;
+	active = menu.children[1] = { ...item('two', 125), tagName: 'BUTTON', getAttribute: name => name === 'aria-pressed' ? 'true' : null };
+	frames.shift()();
+	assert.ok(classes.has('is-gliding'));
+	assert.deepEqual(motions[2].steps, motions[0].steps);
+	motions[2].onfinish();
+	assert.equal(classes.size, 0);
+});
+
+test('Low-power router settles only Vantage navigation and leaves saved selections and LuCI operations alone', () => {
+	const start = src.indexOf('\n\tapplyPower() {');
+	const end = src.indexOf('\n\tunfocusedPref()', start);
+	assert.ok(start > 0 && end > start);
+	const root = new Map([ [ 'data-vt-power', 'normal' ] ]);
+	const calls = [];
+	const document = { getAnimations: () => [
+		{ id: 'vt-navigation', finish: () => calls.push('finish') },
+		{ id: 'other', finish: () => assert.fail('unrelated effect') }
+	] };
+	const window = { dispatchEvent: event => calls.push(event.type) };
+	const shell = new Function('document', 'window', 'CustomEvent', 'POWER_EVENT',
+		'return ({' + src.slice(start, end) + '});')(document, window, class { constructor(type) { this.type = type; } }, 'vantage:power');
+	shell.root = { getAttribute: name => root.get(name), setAttribute: (name, value) => root.set(name, value) };
+	shell.syncAppearance = () => calls.push(root.get('data-vt-power'));
+	shell.powerPref = () => 'low';
+	shell.applyPower();
+	shell.applyPower();
+	shell.powerPref = () => 'normal';
+	shell.applyPower();
+	assert.deepEqual(calls, [ 'finish', 'vantage:power', 'low', 'low', 'vantage:power', 'normal' ]);
+});
+
+test('page transitions: skip logout, unknown destinations, other origins and Low-power router', () => {
+	const start = src.indexOf('function leaveShell(ev)');
+	const end = src.indexOf('function setupTabGlide()', start);
+	assert.ok(start > 0 && end > start);
+	const host = 'https://router.example';
+	let power = 'normal';
+	const leave = new Function('L', 'window', 'document', src.slice(start, end) + '\nreturn leaveShell;')(
+		{ url: name => '/luci/' + name },
+		{ location: { href: host + '/luci/admin/network/dhcp' } },
+		{ documentElement: { getAttribute: key => key === 'data-vt-power' ? power : null } }
+	);
+	leave({});
+	const skipped = url => {
+		let count = 0;
+		leave({ activation: url ? { entry: { url } } : null, viewTransition: { skipTransition() { count++; } } });
+		return count;
+	};
+	for (const url of [ undefined, host + '/luci/', host + '/luci/admin/logout?from=menu', host + '/luci/admin/logout/', host + '/luci/administrator', 'https://other.example/luci/admin/system' ])
+		assert.equal(skipped(url), 1);
+	assert.equal(skipped(host + '/luci/admin'), 0);
+	assert.equal(skipped(host + '/luci/admin/status/overview'), 0);
+	power = 'low';
+	assert.equal(skipped(host + '/luci/admin/status/overview'), 1);
+});
+
+test('Appearance: dashboard access can arrive late, with one active tab and no unreachable focus', () => {
+	const p = appearancePage(), shell = p.shell;
+	let dashboard = false;
+	shell.hasDashboard = () => dashboard;
+	shell.openAppearance(p.gear);
+	const box = shell.appear;
+	const visible = role => box.all().filter(e => e.drawn && e.getAttribute('role') === role);
+	const tabs = () => visible('tab');
+	const current = () => tabs().filter(t => t.getAttribute('aria-selected') === 'true');
+	assert.deepEqual(tabs().map(e => e.textContent), [ 'Display', 'Updates' ]);
+	assert.equal(current()[0], tabs()[0]);
+	assert.equal(p.at(), 'vt-colour=auto');
+	assert.equal(p.radio('vt-units', 'bits'), undefined);
+	tabs()[0].fire('keydown', { key: 'ArrowRight' });
+	assert.equal(p.doc.activeElement, tabs()[1]);
+	assert.deepEqual(current(), [ tabs()[1] ]);
+	assert.equal(visible('tabpanel').length, 1);
+	assert.match(visible('tabpanel')[0].textContent, /GitHub Pages/);
+	dashboard = true;
+	shell.syncDashboardTab();
+	shell.syncDashboardTab();
+	assert.deepEqual(tabs().map(e => e.textContent), [ 'Display', 'Dashboard', 'Updates' ]);
+	assert.deepEqual(current(), [ tabs()[2] ]);
+	assert.equal(p.doc.activeElement, tabs()[2]);
+	assert.equal(box.all().filter(e => e.name === 'vt-units').length, 2);
+	tabs()[2].fire('keydown', { key: 'ArrowLeft' });
+	assert.deepEqual(current(), [ tabs()[1] ]);
+	assert.ok(p.radio('vt-backdrop', 'grid').drawn);
+	assert.ok(!p.radio('vt-login', 'grid').drawn);
+	const info = box.all().find(e => e.getAttribute('aria-controls') === 'vt-rates-help');
+	const help = box.all().find(e => e.getAttribute('id') === 'vt-rates-help');
+	assert.equal(help.hidden, true);
+	info.click();
+	assert.equal(help.hidden, false);
+	assert.equal(info.getAttribute('aria-expanded'), 'true');
+	info.click();
+	assert.equal(help.hidden, true);
+	tabs()[1].fire('keydown', { key: 'End' });
+	assert.deepEqual(current(), [ tabs()[2] ]);
+	tabs()[2].fire('keydown', { key: 'ArrowRight' });
+	assert.deepEqual(current(), [ tabs()[0] ]);
+	for (const tab of tabs()) {
+		tab.click();
+		assert.equal(visible('tabpanel')[0].getAttribute('aria-labelledby'), tab.getAttribute('id'));
+		assert.equal(visible('tabpanel')[0].getAttribute('id'), tab.getAttribute('aria-controls'));
+		assert.equal(tabs().filter(b => b.tabIndex === 0).length, 1);
+	}
+	shell.closeAppearance(true);
+	shell.openAppearance(p.gear);
+	assert.equal(p.at(), 'vt-colour=auto');
+	assert.deepEqual(current(), [ tabs()[0] ]);
+});
+
+test('Appearance: switches follow their setting, including external changes and the local daily check', () => {
+	const p = appearancePage(), shell = p.shell;
+	shell.hasDashboard = () => true;
+	shell.openAppearance(p.gear);
+	const tabs = shell.appear.all().filter(e => e.getAttribute('role') === 'tab');
+	assert.equal(tabs.length, 3);
+	for (const [ i, name, key, on ] of [ [ 0, 'vt-unfocused', 'vantage.unfocused.own', 'moving' ],
+		[ 1, 'vt-power', 'vantage.power.own', 'low' ], [ 2, 'vt-update', 'vantage.update.auto', 'on' ] ]) {
+		tabs[i].click();
+		const switches = shell.appear.all().filter(e => e.drawn && e.getAttribute('role') === 'switch');
+		assert.equal(switches.length, 1);
+		const toggle = switches[0];
+		assert.equal(toggle.getAttribute('aria-checked'), 'false');
+		assert.equal(p.radio(name, on).drawn, false);
+		if (i === 2) assert.equal(toggle.getAttribute('aria-describedby'), 'vt-update-help');
+		toggle.click();
+		assert.equal(toggle.getAttribute('aria-checked'), 'true');
+		assert.equal(p.store[key], on);
+		assert.equal(p.radio(name, on).checked, true);
+		delete p.store[key];
+		if (i === 0) delete p.store['vantage.unfocused'];
+		if (i === 1) delete p.store['vantage.power'];
+		shell.syncAppearance();
+		assert.equal(toggle.getAttribute('aria-checked'), 'false');
+	}
+	assert.equal(p.store['vantage.update.last'], undefined);
+});
+
+test('Appearance: retrying a failed switch save keeps its value and returns focus to the switch', async () => {
+	const calls = [], writes = [];
+	const p = appearancePage({ declare: ({ method }) => async (config, section, values) => {
+		calls.push(method);
+		if (method === 'set') {
+			writes.push([ config, section, values ]);
+			if (writes.length === 1) throw new Error('save refused');
+		}
+		return {};
+	} });
+	const shell = p.shell;
+	shell.root.setAttribute('data-vt-look-save', 'yes');
+	shell.openAppearance(p.gear);
+	const toggle = shell.appear.all().find(e => e.drawn && e.getAttribute('role') === 'switch');
+	const retry = toggle.parentNode.parentNode.all().find(e => e.textContent === 'Retry');
+	assert.equal(retry.drawn, false);
+	toggle.click();
+	await shell.lookChain;
+	assert.equal(retry.drawn, true);
+	assert.equal(toggle.getAttribute('aria-checked'), 'true');
+	assert.equal(shell.appearNote.hidden, false);
+	retry.focus();
+	retry.click();
+	assert.equal(p.doc.activeElement, toggle);
+	assert.equal(retry.drawn, false);
+	await shell.lookChain;
+	const expected = [ 'vantage_theme', 'appearance', { unfocused: 'moving' } ];
+	assert.deepEqual(writes, [ expected, expected ]);
+	assert.deepEqual(calls, [ 'revert', 'set', 'revert', 'set', 'commit' ]);
+	assert.equal(shell.appearNote.hidden, true);
+	assert.equal(toggle.getAttribute('aria-checked'), 'true');
+	assert.equal(shell.root.getAttribute('data-vt-look-unfocused'), 'moving');
 });

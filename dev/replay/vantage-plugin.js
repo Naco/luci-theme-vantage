@@ -11,7 +11,11 @@
      luci.vantage thermal    the thermal zones of the --fixtures file
                              system (root/sys/class/thermal), read as the
                              plugin reads sysfs; none without one
-     luci.vantage wired      the hosts of a bridge forwarding database
+     luci.vantage crash      the kernel crashes kept in the --fixtures
+                             file system's pstore (root/sys/fs/pstore),
+                             parsed as the plugin parses them; no pstore
+                             without one
+     luci.vantage wired     the hosts of a bridge forwarding database
                              dump shaped as rtnl's: synthetic.js invents
                              one, wired.js replaces the reply in --wired;
                              no neighbours of a network without a bridge
@@ -47,9 +51,15 @@ const CONFIG = 'vantage';
 const NAME_MAX = 48;
 const NAME_MAX_UNITS = NAME_MAX * 8;
 const MAX_ALIASES = 512;
-const ICONS = [ 'phone', 'laptop', 'tablet', 'desktop', 'tv', 'speaker', 'printer', 'camera', 'console', 'watch', 'iot', 'router', 'device' ];
+const ICONS = [ 'phone', 'laptop', 'tablet', 'desktop', 'tv', 'speaker', 'printer', 'camera', 'console', 'watch', 'iot', 'router', 'device',
+	'nas', 'vacuum', 'humidifier', 'printer3d', 'mediaserver', 'homeassistant', 'fridge', 'oven',
+	'netswitch', 'server', 'sbc', 'dish', 'cctv', 'doorbell', 'plug', 'thermostat', 'aircon', 'washer', 'solar', 'car', 'headphones', 'ereader' ];
 const THERMAL = '/sys/class/thermal';
 const MAX_ZONES = 16;
+const PSTORE = '/sys/fs/pstore';
+const PSTORE_MAX = 131072;
+const MAX_RECORDS = 8;
+const MAX_CRASHES = 4;
 const MAX_HOSTS = 512;
 const MAX_PER_PORT = 128;
 /* the kernel's numbers, as rtnl.const */
@@ -66,6 +76,7 @@ const METHOD_NOT_FOUND = 3;
 const POLICY = {
 	wireless: {},
 	thermal: {},
+	crash: {},
 	wired: {},
 	routes: {},
 	survey: { device: 'string' },
@@ -482,6 +493,47 @@ function thermal(fixtures) {
 	return out;
 }
 
+/* crash: { pstore, now, crashes } from a fixtures.js Fixtures (or
+   nothing), as the plugin's crash(): the same names, caps, rules and
+   order. A record is read as bytes (latin1), and each line only up to a
+   NUL, as ucode's regexes read it */
+function crashKind(line) {
+	if (/soft lockup|hard LOCKUP|hung_task/.test(line)) return 'watchdog';
+	if (/Unable to handle kernel|Internal error:/.test(line)) return 'oops';
+	return line.includes('BUG:') ? 'bug' : null;
+}
+function crashRecord(rec) {
+	const lines = rec.split('\n');
+	let kind = null, panic = null, pc = null;
+	for (let i = lines.length - 1; i >= 0 && (kind == null || panic == null || pc == null); i--) {
+		const nul = lines[i].indexOf('\0'), l = nul < 0 ? lines[i] : lines[i].slice(0, nul);
+		if (panic == null) {
+			const m = /Kernel panic - not syncing: ([\s\S]*)$/.exec(l);   /* any byte: "." would stop at a CR */
+			if (m) { panic = m[1].replace(/ \]---[ \t\r]*$/, '').replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, ''); continue; }
+		}
+		if (pc == null) pc = /(^|[ >])(pc : |PC is at |epc *: *[0-9a-f]+ |RIP: [0-9a-f]{4}:)([A-Za-z0-9_.]+)\+0x[0-9a-f]+\/0x[0-9a-f]+( \[([A-Za-z0-9_]+)\])?/.exec(l);
+		if (kind == null) kind = crashKind(l);
+	}
+	if (kind == null && panic == null) return null;
+	const fn = pc && pc[3], mod = pc && pc[5];
+	return { kind: kind || 'panic', reason: panic != null && /^[A-Za-z0-9 _.,:()/'!=-]{1,120}$/.test(panic) ? panic : '',
+		fn: fn && /^[A-Za-z0-9_.]{1,64}$/.test(fn) ? fn : '', module: mod && /^[A-Za-z0-9_]{1,64}$/.test(mod) ? mod : '' };
+}
+function crash(fixtures) {
+	const entries = fixtures ? fixtures.list(PSTORE) : null, out = [];
+	const names = (entries || []).map(e => e.name).filter(n => /^dmesg-[a-z0-9]{1,16}-[0-9]{1,3}$/.test(n)).sort().slice(0, MAX_RECORDS);
+	for (const n of names) {
+		const b = fixtures.read(PSTORE + '/' + n);
+		if (!b) continue;
+		const c = crashRecord(b.subarray(0, PSTORE_MAX).toString('latin1'));
+		if (!c) continue;
+		const at = entries.find(e => e.name === n).mtime;
+		out.push({ name: n, at: Number.isInteger(at) ? at : null, kind: c.kind, reason: c.reason, fn: c.fn, module: c.module });
+	}
+	out.sort((a, b) => ((b.at == null ? -1 : b.at) - (a.at == null ? -1 : a.at)) || (a.name < b.name ? -1 : 1));
+	return { pstore: entries != null, now: Math.floor(Date.now() / 1000), crashes: out.slice(0, MAX_CRASHES) };
+}
+
 /* wired: [ { mac, port, bridge, vlan, seen } ] from an rtnl-shaped dump
    of the bridge forwarding database (or nothing), as the plugin's wired():
    at most MAX_PER_PORT a port. The replay has no crowded bridge. */
@@ -552,6 +604,11 @@ function routes(answers) {
 		if (typeof r !== 'object' || Array.isArray(r) || r.family !== fam || r.dst != null || r.table !== RT_TABLE_MAIN || r.type !== RTN_UNICAST) continue;
 		const m = r.priority ?? 0;
 		out.push({ family: fam === AF_INET ? 4 : 6, dev: netdev(r.oif), metric: Number.isInteger(m) && m >= 0 ? m : 0 });
+		const hops = r.multipath;
+		if (fam === AF_INET && r.oif == null && Array.isArray(hops) && hops.length >= 2 && hops.length <= 5 &&
+		    hops.every(h => h && netdev(h.dev) && Number.isInteger(h.weight) && h.weight >= 1 && h.weight <= 256) &&
+		    new Set(hops.map(h => h.dev)).size === hops.length)
+			out[out.length - 1].multipath = hops.map(h => ({ dev: h.dev, weight: h.weight }));
 	}
 	return out;
 }
@@ -619,6 +676,7 @@ function call(store, method, args, next) {
 		return { result: [ 0, wirelessReply(status, status == null || empty ? storeSections(store, 'wireless') : null, n => Object.prototype.hasOwnProperty.call(devs, n)) ] };
 	}
 	if (method === 'thermal') return { result: [ 0, { zones: thermal(store.fixtures) } ] };
+	if (method === 'crash') return { result: [ 0, crash(store.fixtures) ] };
 	if (method === 'survey') return { result: [ 0, { results: survey(args.device, null, () => false) } ] };
 	if (method === 'stations') return { result: [ 0, { stations: stations(args.device, args.macs, null, () => false, () => false, () => null) } ] };
 	if (method === 'wired') {
@@ -634,4 +692,4 @@ function call(store, method, args, next) {
 	return { result: [ 0, (method === 'set_quiet' ? setQuiet : method === 'set_port' ? setPort : setAlias)(storeCursor(store), args) ] };
 }
 
-module.exports = { OBJECT, POLICY, MAX_ALIASES, MAX_QUIET, MAX_PORT_NAMES, MAX_SURVEY, MAX_STATIONS, NAME_MAX, ICONS, normMac, validateName, reduceWireless, wirelessFromConfig, configRadios, wirelessReply, apVlans, thermal, wired, neighbours, routes, kernelLookup, survey, stations, setAlias, setQuiet, setPort, argsOk, call };
+module.exports = { OBJECT, POLICY, MAX_ALIASES, MAX_QUIET, MAX_PORT_NAMES, MAX_SURVEY, MAX_STATIONS, NAME_MAX, ICONS, normMac, validateName, reduceWireless, wirelessFromConfig, configRadios, wirelessReply, apVlans, thermal, crash, wired, neighbours, routes, kernelLookup, survey, stations, setAlias, setQuiet, setPort, argsOk, call };

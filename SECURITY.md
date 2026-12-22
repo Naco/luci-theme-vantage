@@ -2,31 +2,22 @@
 
 ## Supported versions
 
-| Version | OpenWrt | Supported |
-|---|---|---|
-| 1.3.x | 25.12 | Yes |
-| 1.3.x | 24.10 | Yes |
-| 1.3.x | 23.05 and older | No (untested) |
-| 1.2.x and older | any | No: update to 1.3 |
-
-Fixes go into the latest release. Only the newest release is supported.
+Security fixes go into the [latest release](https://github.com/anothaDev/luci-theme-vantage/releases/latest).
+Only that release is supported, on the [supported OpenWrt versions](docs/INSTALL.md#openwrt).
 
 ## Reporting a vulnerability
 
-Please report security problems **privately**, not in a public issue:
-
-1. Open the repository's **Security** tab on GitHub.
-2. Choose **Report a vulnerability**. This uses GitHub's private
-   vulnerability reporting, so only the maintainers see your report.
-
-If the button is missing, open an issue that asks for a private contact,
-without any details of the problem.
+**[Report a vulnerability privately](https://github.com/anothaDev/luci-theme-vantage/security/advisories/new)**
+or choose **Report a vulnerability** in the repository's Security tab.
+If you cannot open the form, ask for a private contact in
+[Q&A](https://github.com/anothaDev/luci-theme-vantage/discussions/categories/q-a)
+without sharing any details of the problem.
 
 Please include:
 
 - the affected package (`luci-theme-vantage`, `luci-app-vantage`,
   `luci-app-vantage-aps`, `luci-app-vantage-traffic`,
-  `luci-app-vantage-tailscale` or the dev tooling)
+  `luci-app-vantage-tailscale`, `luci-app-vantage-updater` or the dev tooling)
   and version, and your
   OpenWrt version
 - what an attacker can do, and what they need first (logged in or not,
@@ -69,6 +60,12 @@ In scope:
   text of another device's choosing, the tile answered without its
   permission, another account able to publish its object, or the add-on
   writing anything on the device
+- the optional updater add-on (`luci-app-vantage-updater`): running
+  anything other than `apk`/`opkg` on already-installed allowlisted
+  Vantage packages, bypassing signature checks, a caller's input
+  reaching a command line, clearing files outside LuCI's `/tmp` caches
+  or following symlinks, running without its permission, or its state in
+  `/var/run/vantage-updater` readable by another account
 - packaging: the install and removal scripts, file permissions
 - the dev tooling that handles recorded device data (`dev/replay/`),
   for example real identifiers leaking into demo output or the

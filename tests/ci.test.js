@@ -15,6 +15,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
+const gitEnv = require('./git-env');
 
 const CI = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'ci.yml'), 'utf8');
 
@@ -267,7 +268,7 @@ test('sdk-build.sh --sign: a complete set only, checked before the key is read a
 	const { spawnSync } = require('child_process');
 	const crypto = require('crypto');
 	const mkTmp = require('./tmpdir');
-	const PKGS = [ 'luci-theme-vantage', 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic', 'luci-app-vantage-tailscale' ];
+	const PKGS = [ 'luci-theme-vantage', 'luci-app-vantage', 'luci-app-vantage-aps', 'luci-app-vantage-traffic', 'luci-app-vantage-tailscale', 'luci-app-vantage-updater' ];
 	const NAMES = PKGS.map(p => p + '-1.0.0-r1.apk').concat('luci-i18n-vantage-de-1.0.0-r1.apk');
 
 	/* a repository with the script, five packages (one translated) and a build of them in dist/ */
@@ -280,7 +281,11 @@ test('sdk-build.sh --sign: a complete set only, checked before the key is read a
 		for (const p of PKGS) put(p + '/Makefile', 'PKG_VERSION:=1.0.0\nPKG_RELEASE:=1\nPKG_PO_VERSION:=$(PKG_VERSION)-r$(PKG_RELEASE)\n');
 		put('luci-app-vantage/po/de/vantage.po', 'msgid ""\n');
 		put('.gitignore', 'dist/\n.stub/\n');
-		const git = (...a) => { const r = spawnSync('git', [ '-C', repo, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...a ], { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+		const git = (...a) => {
+			const r = spawnSync('git', [ '-C', repo, '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', ...a ], { encoding: 'utf8', env: gitEnv(repo) });
+			assert.equal(r.status, 0, r.stderr);
+			return r.stdout.trim();
+		};
 		git('init', '-q'); git('add', '-A'); git('commit', '-q', '-m', 'packages');
 		const rev = git('rev-parse', 'HEAD'), dist = path.join(repo, 'dist', '25.12.6');
 		for (const n of NAMES) put('dist/25.12.6/' + n, 'package ' + n);
@@ -289,7 +294,7 @@ test('sdk-build.sh --sign: a complete set only, checked before the key is read a
 		put('.stub/bin/podman', PODMAN, 0o755);
 		const run = env => {
 			const r = spawnSync('bash', [ path.join(repo, 'dev/build/sdk-build.sh'), '--sign', '25.12.6' ], { cwd: repo, encoding: 'utf8', input: 'the key\n',
-				env: Object.assign({}, process.env, { PATH: path.join(stub, 'bin') + path.delimiter + process.env.PATH, STUB: stub, TMPDIR: mkTmp('vantage-sign-tmp-'),
+				env: Object.assign(gitEnv(repo, mkTmp('vantage-sign-tmp-')), { PATH: path.join(stub, 'bin') + path.delimiter + process.env.PATH, STUB: stub,
 					VANTAGE_SIGN_KEY: '-', VANTAGE_SIGN_PUB: '', VANTAGE_SDK_IMAGE: '', STUB_RC: '', STUB_TOUCH: '' }, env || {}) });
 			let log = '';
 			try { log = fs.readFileSync(path.join(stub, 'log'), 'utf8'); } catch (e) {}
@@ -431,7 +436,7 @@ test('ci: the site job runs by hand on main only, with no secret, and publishes 
 
 	const list = steps(site);
 	assert.deepEqual(list.map(s => s.slice(14, s.indexOf('\n'))), [ 'Checkout (public key and site page)', 'Fetch the live package repositories',
-		'Assemble the site', 'Upload site', 'Check both feeds against the latest release', 'Deploy to GitHub Pages', 'Wait before deploying again', 'Deploy to GitHub Pages (second try)' ]);
+		'Download the static site', 'Assemble the site', 'Upload site', 'Check both feeds against the latest release', 'Deploy to GitHub Pages', 'Wait before deploying again', 'Deploy to GitHub Pages (second try)' ]);
 
 	/* the lines that make what it publishes the latest release's: each
 	   whole, not commented out, and in this order (a checksum list is
@@ -475,6 +480,28 @@ test('ci: the site job runs by hand on main only, with no secret, and publishes 
 	assert.equal(before, '      - name: Assemble the site\n        run: |\n          set -euo pipefail');
 	assert.equal(files, assemble(job('repository'))[1]);
 	assert.equal(files.split('\n').length, 5);
+	assert.deepEqual(files.split('\n').slice(1), [
+		'          cp keys/vantage-signing.pem keys/vantage-24.10.usign.pub site/',
+		'          cp website/index.html website/site.css website/site.js site/',
+		'          cp -R website/screenshots website/demo site/',
+		'          find site -type f | sort'
+	]);
+});
+
+test('ci: build the demo with read-only checks and download it separately from both feeds', () => {
+	const checks = job('checks');
+	assert.doesNotMatch(checks, /permissions:|secrets\.|environment:/);
+	assert.match(checks, /run: node dev\/site\/build\.js --out "\$RUNNER_TEMP\/website"\n/);
+	const uploads = uses(steps(checks), 'actions/upload-artifact');
+	assert.equal(uploads.length, 1);
+	assert.ok(uploads[0].includes("if: (" + TAG_PUSH + ") || (github.event_name == 'workflow_dispatch' && inputs.site && github.ref == 'refs/heads/main')\n"));
+	assert.ok(uploads[0].includes('name: site-content\n          path: ${{ runner.temp }}/website\n          if-no-files-found: error\n'));
+	for (const name of PAGES) {
+		const list = steps(job(name));
+		const assemble = list.findIndex(s => s.startsWith('      - name: Assemble the site\n'));
+		assert.match(list[assemble - 1], /uses: actions\/download-artifact@[^\n]+\n        with:\n          pattern: site-content\n          merge-multiple: true\n          path: website\n/);
+		assert.doesNotMatch(job(name), /node dev\/site/);
+	}
 });
 
 /* The release job's own script, run here against a stand-in for gh: the
